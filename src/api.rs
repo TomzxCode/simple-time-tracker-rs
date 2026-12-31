@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -1008,7 +1008,33 @@ async fn health() -> Json<Value> {
 #[folder = "static/"]
 struct Assets;
 
-async fn static_handler(Path(path): Path<String>) -> Response {
+/// Stable content tag for an asset, used for `ETag` and conditional requests.
+fn asset_etag(path: &str, bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.as_bytes().iter().chain(&[0u8]).chain(bytes.iter()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\"{hash:016x}\"")
+}
+
+/// App code (HTML, JavaScript, CSS, manifest, service worker) must be
+/// revalidated on every load so updates show up immediately; fonts and icons
+/// can be cached for a day.
+fn asset_cache_control(served_path: &str) -> &'static str {
+    let is_code = served_path == "index.html"
+        || served_path == "sw.js"
+        || served_path == "manifest.webmanifest"
+        || served_path == "app.css"
+        || served_path.starts_with("js/");
+    if is_code {
+        "no-cache"
+    } else {
+        "public, max-age=86400"
+    }
+}
+
+async fn static_handler(Path(path): Path<String>, headers: HeaderMap) -> Response {
     let path = path.trim_start_matches('/');
     if path.contains("..") {
         return StatusCode::NOT_FOUND.into_response();
@@ -1026,25 +1052,39 @@ async fn static_handler(Path(path): Path<String>) -> Response {
         },
         None => return StatusCode::NOT_FOUND.into_response(),
     };
-    match Some(content) {
-        Some(content) => {
-            let mime = mime_guess::from_path(&served_path).first_or_octet_stream();
-            let cache = if served_path == "index.html" || served_path == "sw.js" {
-                "no-cache"
-            } else {
-                "public, max-age=3600"
-            };
-            (
-                [
-                    (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                    (header::CACHE_CONTROL, cache.to_string()),
-                ],
-                content.data.into_owned(),
-            )
-                .into_response()
-        }
-        None => StatusCode::NOT_FOUND.into_response(),
+    let bytes = content.data.into_owned();
+    let etag = asset_etag(&served_path, &bytes);
+    let cache = asset_cache_control(&served_path);
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value.split(',').any(|part| {
+                let tag = part.trim();
+                tag == "*" || tag.trim_start_matches("W/") == etag
+            })
+        })
+        .unwrap_or(false);
+    if not_modified {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+        )
+            .into_response();
     }
+    let mime = mime_guess::from_path(&served_path).first_or_octet_stream();
+    (
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+            (header::ETAG, etag),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1126,8 +1166,8 @@ pub fn router(state: AppState) -> Router {
         .route("/{*path}", get(static_handler))
 }
 
-async fn static_handler_root() -> Response {
-    static_handler(Path(String::new())).await
+async fn static_handler_root(headers: HeaderMap) -> Response {
+    static_handler(Path(String::new()), headers).await
 }
 
 /// Convenience for tests: an in-memory app state fixed at the given time.

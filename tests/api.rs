@@ -3572,3 +3572,89 @@ async fn android_backup_download_matches_android_file_name_and_type() {
         "{disposition}"
     );
 }
+
+#[tokio::test]
+async fn static_assets_revalidate_and_support_etags() {
+    let app = new_app();
+    let get = |uri: &'static str, extra: Option<(&'static str, String)>| {
+        let app = app.clone();
+        async move {
+            let mut builder = Request::builder().method(Method::GET).uri(uri);
+            if let Some((name, value)) = extra {
+                builder = builder.header(name, value);
+            }
+            let request = builder.body(Body::empty()).unwrap();
+            api::router(app).oneshot(request).await.unwrap()
+        }
+    };
+
+    // The shell and every code asset must be revalidated on each load.
+    let response = get("/", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
+    let index_etag = response
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    for path in [
+        "/static/app.css",
+        "/static/js/main.js",
+        "/static/js/views/settings.js",
+        "/sw.js",
+        "/manifest.webmanifest",
+    ] {
+        let response = get(path, None).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "no-cache",
+            "{path}"
+        );
+        assert!(response.headers().get("etag").is_some(), "{path}");
+    }
+
+    // Conditional requests answer 304 and a stale tag still gets the full body.
+    let response = get("/", Some(("if-none-match", index_etag.clone()))).await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
+    let response = get(
+        "/",
+        Some(("if-none-match", "\"0000000000000000\"".to_string())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Fonts and icons stay cacheable.
+    let response = get("/static/fonts/roboto-latin.woff2", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=86400"
+    );
+    let response = get("/static/icons/icon-192.png", None).await;
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=86400"
+    );
+
+    // The service worker is network-first for code and uses a new cache version,
+    // so a browser holding the old shell picks up the new files.
+    let response = get("/sw.js", None).await;
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let sw = String::from_utf8_lossy(&bytes);
+    assert!(
+        sw.contains("const VERSION = 'stt-shell-v2'"),
+        "service worker version"
+    );
+    assert!(
+        sw.contains("cache: 'no-cache'"),
+        "network-first revalidation in service worker"
+    );
+    assert!(
+        !sw.contains("stt-shell-v1"),
+        "old cache version must not be referenced"
+    );
+}

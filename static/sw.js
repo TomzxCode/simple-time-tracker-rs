@@ -1,10 +1,22 @@
 // Service worker: caches the app shell so the interface still opens offline.
-// API calls are never cached; tracking data always comes from the server.
+//
+// Caching strategy:
+// - /api/* is never cached; tracking data always comes from the server.
+// - App code (HTML, JavaScript, CSS, manifest) is network-first: every load
+//   revalidates with the server and falls back to the cache only when offline.
+//   This is what makes a new version show up on the first reload instead of
+//   serving stale files from the cache.
+// - Fonts and icons are cache-first with a background refresh; they change
+//   rarely.
 
-const VERSION = 'stt-shell-v1';
+// Bump this whenever the shell file list or the caching strategy changes.
+// The old cache is deleted on activate.
+const VERSION = 'stt-shell-v2';
+
 const SHELL = [
   '/',
   '/static/app.css',
+  '/manifest.webmanifest',
   '/static/js/main.js',
   '/static/js/api.js',
   '/static/js/store.js',
@@ -25,14 +37,23 @@ const SHELL = [
   '/static/icons/icon.svg',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',
-  '/manifest.webmanifest',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(VERSION)
-      .then((cache) => cache.addAll(SHELL))
+      .then((cache) =>
+        // cache: 'reload' bypasses the HTTP cache so a new shell never waits on
+        // stale browser-cached copies.
+        Promise.all(
+          SHELL.map((url) =>
+            fetch(new Request(url, { cache: 'reload' }))
+              .then((response) => (response && response.ok ? cache.put(url, response) : undefined))
+              .catch(() => undefined),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -46,6 +67,16 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function isCodeAsset(pathname) {
+  return (
+    pathname === '/' ||
+    pathname === '/index.html' ||
+    pathname === '/static/app.css' ||
+    pathname.startsWith('/static/js/') ||
+    pathname === '/manifest.webmanifest'
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -53,21 +84,29 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // App shell navigation: network first so updates show up, cache as fallback.
-  if (request.mode === 'navigate') {
+  // Navigations and app code: network first, cached shell as offline fallback.
+  if (request.mode === 'navigate' || isCodeAsset(url.pathname)) {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request.url, { cache: 'no-cache' }))
         .then((response) => {
-          const copy = response.clone();
-          caches.open(VERSION).then((cache) => cache.put('/', copy)).catch(() => {});
+          if (response && response.ok) {
+            const copy = response.clone();
+            const cacheKey = request.mode === 'navigate' ? '/' : url.pathname + url.search;
+            caches.open(VERSION).then((cache) => cache.put(cacheKey, copy)).catch(() => {});
+          }
           return response;
         })
-        .catch(() => caches.match('/')),
+        .catch(async () => {
+          const cacheKey = request.mode === 'navigate' ? '/' : url.pathname + url.search;
+          const cached = await caches.match(cacheKey);
+          if (cached) return cached;
+          return (await caches.match('/')) || Response.error();
+        }),
     );
     return;
   }
 
-  // Static assets: cache first, refresh in the background.
+  // Fonts and icons: cache first, refresh in the background.
   event.respondWith(
     caches.match(request).then((cached) => {
       const network = fetch(request)

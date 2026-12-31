@@ -134,7 +134,24 @@ async function boot() {
     if (!document.hidden) store.tick();
   });
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('Service worker registration failed', err));
+    // When a new service worker takes over (after a deployment), reload once so
+    // the page runs the new code instead of the shell the old worker served.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloadedForNewWorker = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloadedForNewWorker) return;
+      reloadedForNewWorker = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker
+      .register('/sw.js', { updateViaCache: 'none' })
+      .then((registration) => {
+        // Check for an updated worker when the tab comes back to the foreground.
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) registration.update().catch(() => {});
+        });
+      })
+      .catch((err) => console.warn('Service worker registration failed', err));
   }
 }
 

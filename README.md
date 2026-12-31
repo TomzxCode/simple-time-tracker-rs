@@ -54,7 +54,7 @@ Open <http://localhost:3000>.
 | `--open` | | off | Open the app in the default browser |
 | `--version` | | | Print the version |
 
-The UI is a PWA: when served from localhost or HTTPS, browsers can install it and the service worker keeps the app shell available offline. Tracking data always comes from the server.
+The UI is a PWA: when served from localhost or HTTPS, browsers can install it and the service worker keeps the app shell available offline. App code is fetched network-first and the server marks HTML, JavaScript, CSS, the manifest and the service worker `no-cache` with ETag revalidation, so a new version shows up on the first reload instead of being served from cache; fonts and icons are cached for a day. Tracking data always comes from the server.
 
 ## Run the desktop app
 
@@ -175,7 +175,7 @@ Times are stored with second precision. The Android app truncates durations to m
 cargo test
 ```
 
-The suite has 22 unit tests and 38 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, Android backup export and import (including legacy rows and unknown rows), the legacy JSON backup, ICS export, data clearing and sample data.
+The suite has 22 unit tests and 39 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, Android backup export and import (including legacy rows and unknown rows), the legacy JSON backup, ICS export, data clearing and sample data.
 
 ## License
 
