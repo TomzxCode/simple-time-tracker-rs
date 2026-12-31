@@ -3596,7 +3596,7 @@ async fn android_backup_download_matches_android_file_name_and_type() {
         .uri("/api/backup?format=json")
         .body(Body::empty())
         .unwrap();
-    let response = api::router(app).oneshot(request).await.unwrap();
+    let response = api::router(app.clone()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let headers = response.headers();
     assert_eq!(
@@ -3611,6 +3611,63 @@ async fn android_backup_download_matches_android_file_name_and_type() {
     assert!(
         disposition.ends_with(".json\"") || disposition.ends_with(".json"),
         "{disposition}"
+    );
+
+    // A requested file name is used when it is a plain name with the right extension.
+    let disposition_of = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let response = api::router(app).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert!(response.headers().get("content-length").is_some(), "{uri}");
+            response
+                .headers()
+                .get("content-disposition")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    assert!(
+        disposition_of("/api/backup?name=stt_20260101_120000.backup")
+            .await
+            .contains("filename=\"stt_20260101_120000.backup\"")
+    );
+    // Wrong extension or path tricks fall back to the generated name.
+    for bad in ["evil.sh", "../evil.backup", ".hidden.backup", "name.txt"] {
+        let uri = format!("/api/backup?name={bad}");
+        let disposition = disposition_of(Box::leak(uri.into_boxed_str())).await;
+        assert!(
+            disposition.contains("filename=\"stt_"),
+            "{bad}: {disposition}"
+        );
+        assert!(disposition.ends_with(".backup\""), "{bad}: {disposition}");
+    }
+    // Path separators are stripped rather than kept in the file name.
+    let stripped = disposition_of("/api/backup?name=dir/name.backup").await;
+    assert!(!stripped.contains('/'), "{stripped}");
+    assert!(stripped.contains("name.backup"), "{stripped}");
+    // CSV and ICS exports accept names with their own extension.
+    let csv = disposition_of("/api/export/csv?name=stt_records_20260101_120000.csv").await;
+    assert_eq!(
+        csv,
+        "attachment; filename=\"stt_records_20260101_120000.csv\""
+    );
+    let csv_default = disposition_of("/api/export/csv?name=wrong.txt").await;
+    assert_eq!(
+        csv_default,
+        "attachment; filename=\"simple-time-tracker.csv\""
+    );
+    let ics = disposition_of("/api/export/ics?name=stt_records_20260101_120000.ics").await;
+    assert_eq!(
+        ics,
+        "attachment; filename=\"stt_records_20260101_120000.ics\""
     );
 }
 

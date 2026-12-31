@@ -756,6 +756,26 @@ async fn get_archive(State(state): State<AppState>) -> AppResult<Json<Value>> {
 // Backup, export and import
 // ---------------------------------------------------------------------------
 
+/// Sanitizes a client supplied download file name. Only a plain file name with
+/// the expected extension is kept; anything else falls back to `fallback`.
+fn download_filename(requested: Option<&str>, fallback: String, extension: &str) -> String {
+    let Some(requested) = requested else {
+        return fallback;
+    };
+    let cleaned: String = requested
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(100)
+        .collect();
+    if cleaned.is_empty()
+        || cleaned.starts_with('.')
+        || !cleaned.to_ascii_lowercase().ends_with(extension)
+    {
+        return fallback;
+    }
+    cleaned
+}
+
 #[derive(Deserialize)]
 struct BackupQuery {
     #[serde(default = "default_true")]
@@ -765,6 +785,8 @@ struct BackupQuery {
     /// this port.
     #[serde(default = "default_backup_format")]
     format: String,
+    /// Optional download file name, for example `stt_20260101_120000.backup`.
+    name: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -784,6 +806,11 @@ async fn get_backup(
     if query.format == "json" {
         let backup = transfer::export_backup(&conn, query.records, now)?;
         let body = serde_json::to_string_pretty(&backup)?;
+        let file_name = download_filename(
+            query.name.as_deref(),
+            format!("simple-time-tracker-backup-{now}.json"),
+            ".json",
+        );
         return Ok((
             [
                 (
@@ -792,7 +819,7 @@ async fn get_backup(
                 ),
                 (
                     header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"simple-time-tracker-backup-{now}.json\""),
+                    format!("attachment; filename=\"{file_name}\""),
                 ),
             ],
             body,
@@ -811,12 +838,17 @@ async fn get_backup(
     let stamp = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now)
         .map(|dt| dt.format("%Y%m%d_%H%M%S").to_string())
         .unwrap_or_else(|| now.to_string());
+    let file_name = download_filename(
+        query.name.as_deref(),
+        format!("stt_{stamp}.backup"),
+        ".backup",
+    );
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"stt_{stamp}.backup\""),
+                format!("attachment; filename=\"{file_name}\""),
             ),
         ],
         body,
@@ -853,6 +885,7 @@ async fn restore_backup(
 struct CsvQuery {
     #[serde(default = "default_range")]
     range: String,
+    name: Option<String>,
     #[serde(default)]
     position: i64,
     days: Option<i64>,
@@ -887,12 +920,17 @@ async fn export_csv(
     };
     let range: ResolvedRange = resolve_range(&params, tz, now, &settings)?;
     let csv = transfer::export_csv(&conn, Some(&range), tz, query.format == "utc")?;
+    let file_name = download_filename(
+        query.name.as_deref(),
+        "simple-time-tracker.csv".to_string(),
+        ".csv",
+    );
     Ok((
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"simple-time-tracker.csv\"".to_string(),
+                format!("attachment; filename=\"{file_name}\""),
             ),
         ],
         csv,
@@ -919,6 +957,7 @@ async fn import_csv(
 struct IcsQuery {
     #[serde(default = "default_range")]
     range: String,
+    name: Option<String>,
     #[serde(default)]
     position: i64,
     days: Option<i64>,
@@ -947,6 +986,11 @@ async fn export_ics(
     };
     let range = resolve_range(&params, tz, now, &settings)?;
     let ics = transfer::export_ics(&conn, Some(&range), now)?;
+    let file_name = download_filename(
+        query.name.as_deref(),
+        "simple-time-tracker.ics".to_string(),
+        ".ics",
+    );
     Ok((
         [
             (
@@ -955,7 +999,7 @@ async fn export_ics(
             ),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"simple-time-tracker.ics\"".to_string(),
+                format!("attachment; filename=\"{file_name}\""),
             ),
         ],
         ics,

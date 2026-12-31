@@ -73,14 +73,17 @@ export async function apiText(path, { method = 'GET', body, query, contentType =
   return text;
 }
 
-export function downloadText(filename, text, mime = 'application/octet-stream') {
-  const blob = new Blob([text], { type: mime });
-  const url = URL.createObjectURL(blob);
+// Starts a native browser download from a server URL. The server answers with
+// Content-Disposition: attachment and a known Content-Length, so Android Chrome
+// hands the file to its download manager and stores real size metadata. Blob
+// downloads can show up as 0 bytes in Android file pickers.
+export function triggerDownload(url, filename) {
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = filename;
+  if (filename) anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }

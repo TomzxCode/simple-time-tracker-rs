@@ -1,4 +1,4 @@
-import { api, apiText, env, downloadText } from '../api.js';
+import { api, apiText, env, triggerDownload } from '../api.js';
 import { store, loadStatsPrefs, saveStatsPrefs } from '../store.js';
 import {
   esc, iconHtml, formatDurationSeconds, formatSecondsOfDay, WEEKDAYS_MONDAY_FIRST, activeDaysText,
@@ -38,6 +38,12 @@ function readFileText(file) {
     reader.onerror = () => reject(reader.error || new Error('Could not read the file'));
     reader.readAsArrayBuffer(file);
   });
+}
+
+function fileStamp() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
 function parseHhMm(value) {
@@ -435,10 +441,10 @@ export async function renderSettings(root) {
         openArchiveDialog({ onSaved: () => store.reload() });
       },
       async backup_save() {
-        await downloadBackup(true);
+        downloadBackup(true);
       },
       async backup_save_light() {
-        await downloadBackup(false);
+        downloadBackup(false);
       },
       async backup_restore() {
         openRestoreDialog();
@@ -450,13 +456,10 @@ export async function renderSettings(root) {
         openCsvImportDialog();
       },
       async ics_export() {
-        try {
-          const text = await apiText('/api/export/ics', { query: { range: 'all', tz: env.tz } });
-          downloadText('simple-time-tracker.ics', text, 'text/calendar');
-          toast('Calendar export saved');
-        } catch (err) {
-          showError(err);
-        }
+        const name = `stt_records_${fileStamp()}.ics`;
+        const url = `/api/export/ics?range=all&tz=${encodeURIComponent(env.tz)}&name=${encodeURIComponent(name)}`;
+        triggerDownload(url, name);
+        toast('Calendar export started');
       },
       async delete_records() {
         const res = await confirmDialog({
@@ -514,20 +517,15 @@ export async function renderSettings(root) {
       });
     });
 
-    const downloadBackup = async (includeRecords) => {
-      try {
-        // Default format is the Android app's text backup format. The file name
-        // and binary content type match what the Android app writes, so Android
-        // file pickers offer the file when restoring in either app.
-        const text = await apiText('/api/backup', { query: { records: includeRecords ? 'true' : 'false' } });
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, '0');
-        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-        downloadText(`stt_${stamp}.backup`, text, 'application/octet-stream');
-        toast('Backup saved');
-      } catch (err) {
-        showError(err);
-      }
+    const downloadBackup = (includeRecords) => {
+      // Default format is the Android app's text backup format. The download is a
+      // regular server response with Content-Disposition and Content-Length, named
+      // stt_<date>_<time>.backup like the Android app writes. Blob downloads from
+      // the page can appear as 0-byte files in Android's file picker.
+      const name = `stt_${fileStamp()}.backup`;
+      const url = `/api/backup?records=${includeRecords ? 'true' : 'false'}&name=${encodeURIComponent(name)}`;
+      triggerDownload(url, name);
+      toast('Backup download started');
     };
 
     const openRestoreDialog = () => {
@@ -619,16 +617,15 @@ export async function renderSettings(root) {
             });
           });
           dialog.querySelector('[data-cancel]').addEventListener('click', close);
-          dialog.querySelector('[data-export]').addEventListener('click', async () => {
+          dialog.querySelector('[data-export]').addEventListener('click', () => {
             const utc = dialog.querySelector('[data-utc]').checked;
-            try {
-              const text = await apiText('/api/export/csv', { query: { range, tz: env.tz, format: utc ? 'utc' : 'local' } });
-              downloadText('simple-time-tracker.csv', text, 'text/csv');
-              close();
-              toast('Export completed');
-            } catch (err) {
-              showError(err);
-            }
+            const name = `stt_records_${fileStamp()}.csv`;
+            const url =
+              `/api/export/csv?range=${encodeURIComponent(range)}&tz=${encodeURIComponent(env.tz)}` +
+              `&format=${utc ? 'utc' : 'local'}&name=${encodeURIComponent(name)}`;
+            triggerDownload(url, name);
+            close();
+            toast('Export started');
           });
         },
       });
