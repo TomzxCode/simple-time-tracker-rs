@@ -806,15 +806,17 @@ async fn get_backup(
         )));
     }
     let body = android_backup::export_android_backup(&conn, query.records)?;
+    // Match the Android app: stt_<date>_<time>.backup with a binary content type,
+    // so Android file pickers that filter on application/* still offer the file.
+    let stamp = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now)
+        .map(|dt| dt.format("%Y%m%d_%H%M%S").to_string())
+        .unwrap_or_else(|| now.to_string());
     Ok((
         [
-            (
-                header::CONTENT_TYPE,
-                "text/plain; charset=utf-8".to_string(),
-            ),
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"simple-time-tracker-backup-{now}.txt\""),
+                format!("attachment; filename=\"stt_{stamp}.backup\""),
             ),
         ],
         body,

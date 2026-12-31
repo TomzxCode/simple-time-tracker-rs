@@ -3506,3 +3506,69 @@ async fn backup_restore_rejects_invalid_files_without_touching_data() {
     let (status, _) = raw(&app, Method::GET, "/api/backup?format=xml", None, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn android_backup_download_matches_android_file_name_and_type() {
+    let app = new_app();
+    create_type(&app, json!({"name": "Read", "color": "#673AB7"})).await;
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/backup")
+        .body(Body::empty())
+        .unwrap();
+    let response = api::router(app.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/octet-stream"
+    );
+    let disposition = headers
+        .get("content-disposition")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    // stt_<yyyyMMdd>_<HHmmss>.backup, like the Android app writes.
+    let file_name = disposition
+        .rsplit("filename=")
+        .next()
+        .unwrap()
+        .trim_matches('"');
+    assert!(
+        file_name.starts_with("stt_") && file_name.ends_with(".backup"),
+        "{disposition}"
+    );
+    let stamp = file_name
+        .trim_start_matches("stt_")
+        .trim_end_matches(".backup");
+    assert_eq!(stamp.len(), 15, "expected yyyyMMdd_HHmmss: {stamp}");
+    assert!(stamp.chars().enumerate().all(|(i, c)| if i == 8 {
+        c == '_'
+    } else {
+        c.is_ascii_digit()
+    }));
+
+    // The legacy JSON format keeps its JSON type and extension.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/backup?format=json")
+        .body(Body::empty())
+        .unwrap();
+    let response = api::router(app).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/json; charset=utf-8"
+    );
+    let disposition = headers
+        .get("content-disposition")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.ends_with(".json\"") || disposition.ends_with(".json"),
+        "{disposition}"
+    );
+}

@@ -153,9 +153,9 @@ export async function renderSettings(root) {
         <div class="settings-group">
           <div class="settings-group-title">Data</div>
           <div class="settings-card">
-            ${row({ icon: 'save', title: 'Save backup', sub: 'Compatible with the Android app: settings, activities, tags, goals and records', action: 'backup_save' })}
+            ${row({ icon: 'save', title: 'Save backup', sub: 'Android-compatible .backup file: settings, activities, tags, goals and records', action: 'backup_save' })}
             ${row({ icon: 'upload_file', title: 'Save backup without records', sub: 'Share your setup only', action: 'backup_save_light' })}
-            ${row({ icon: 'restore', title: 'Restore backup', sub: 'Android app backups and backups from this port. Current data will be lost', action: 'backup_restore' })}
+            ${row({ icon: 'restore', title: 'Restore backup', sub: 'Accepts .backup files from the Android app and this port. Current data will be lost', action: 'backup_restore' })}
             ${row({ icon: 'download', title: 'Spreadsheet export', sub: 'Export records as a CSV file', action: 'csv_export' })}
             ${row({ icon: 'upload', title: 'Spreadsheet import', sub: 'Import records from a CSV file; current data is kept', action: 'csv_import' })}
             ${row({ icon: 'event', title: 'Calendar export (ICS)', sub: 'Export records as calendar events', action: 'ics_export' })}
@@ -498,10 +498,14 @@ export async function renderSettings(root) {
 
     const downloadBackup = async (includeRecords) => {
       try {
-        // Default format is the Android app's text backup format.
+        // Default format is the Android app's text backup format. The file name
+        // and binary content type match what the Android app writes, so Android
+        // file pickers offer the file when restoring in either app.
         const text = await apiText('/api/backup', { query: { records: includeRecords ? 'true' : 'false' } });
-        const stamp = new Date().toISOString().slice(0, 10);
-        downloadText(`simple-time-tracker-backup-${stamp}.txt`, text, 'text/plain');
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        downloadText(`stt_${stamp}.backup`, text, 'application/octet-stream');
         toast('Backup saved');
       } catch (err) {
         showError(err);
@@ -516,9 +520,9 @@ export async function renderSettings(root) {
           <p class="dialog-text">Restoring a backup replaces all current activities, tags, goals and records. <strong>Current data will be lost.</strong></p>
           <div class="field">
             <label class="field-label" for="backup-file">Backup file</label>
-            <input class="input" id="backup-file" type="file" accept=".txt,.json,text/plain,application/json">
+            <input class="input" id="backup-file" type="file">
           </div>
-          <div class="field-hint">Accepts backups saved by the Android app and backups saved by this app, in the same text format. Older JSON backups from this app also work.</div>
+          <div class="field-hint">Accepts .backup files saved by the Android app or by this app (.backup, .txt or .json). Any file can be picked; the contents are checked after selection. Older JSON backups also restore.</div>
           <label class="check-row"><input type="checkbox" data-settings><span>Also restore settings from the backup</span></label>`,
         footer: `
           <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
@@ -611,9 +615,9 @@ export async function renderSettings(root) {
         body: `
           <div class="field">
             <label class="field-label" for="csv-file">CSV file</label>
-            <input class="input" id="csv-file" type="file" accept=".csv,text/csv">
+            <input class="input" id="csv-file" type="file">
           </div>
-          <div class="field-hint">Columns: activity name, time started, time ended, comment. Unknown activities are created automatically. Local and UTC export formats are both accepted.</div>`,
+          <div class="field-hint">Any file can be picked; rows that are not valid CSV records are skipped. Columns: activity name, time started, time ended, comment. Unknown activities are created automatically. Local and UTC export formats are both accepted.</div>`,
         footer: `
           <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
           <button type="button" class="btn btn-primary" data-import>Import</button>`,
