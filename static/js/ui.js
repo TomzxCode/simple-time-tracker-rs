@@ -7,6 +7,33 @@ import { PALETTE, ICON_GROUPS } from './icons.js';
 // Toasts
 // ---------------------------------------------------------------------------
 
+// Toasts live in the top layer (as a manual popover), so they stay readable
+// above the backdrop of an open dialog such as the restore sheet.
+function popoverSupported(host) {
+  return host.hasAttribute('popover') && typeof host.showPopover === 'function';
+}
+
+function showToastLayer(host) {
+  if (!popoverSupported(host)) return;
+  try {
+    // Re-show to move the host to the top of the top layer, above a dialog that
+    // may have opened while a previous toast was still visible.
+    if (host.matches(':popover-open')) host.hidePopover();
+    host.showPopover();
+  } catch {
+    // Ignore: not connected or unsupported state.
+  }
+}
+
+function hideToastLayerIfEmpty(host) {
+  if (!popoverSupported(host) || host.children.length > 0) return;
+  try {
+    if (host.matches(':popover-open')) host.hidePopover();
+  } catch {
+    // Ignore.
+  }
+}
+
 export function toast(message, { type = 'info', actionLabel, onAction, duration } = {}) {
   const host = document.getElementById('toasts');
   if (!host) return;
@@ -18,6 +45,7 @@ export function toast(message, { type = 'info', actionLabel, onAction, duration 
   const remove = () => {
     if (timer) clearTimeout(timer);
     el.remove();
+    hideToastLayerIfEmpty(host);
   };
   if (actionLabel) {
     el.querySelector('button').addEventListener('click', () => {
@@ -26,6 +54,7 @@ export function toast(message, { type = 'info', actionLabel, onAction, duration 
     });
   }
   host.appendChild(el);
+  showToastLayer(host);
   timer = setTimeout(remove, duration ?? (actionLabel ? 7000 : type === 'error' ? 5000 : 3200));
   while (host.children.length > 3) host.firstElementChild.remove();
 }

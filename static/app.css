@@ -2312,6 +2312,7 @@ dialog.sheet::backdrop {
 
 #toasts {
   position: fixed;
+  inset: auto;
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
@@ -2323,6 +2324,18 @@ dialog.sheet::backdrop {
   pointer-events: none;
   width: max-content;
   max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  height: auto;
+}
+
+/* As a popover the host sits in the top layer, above modal dialog backdrops. */
+#toasts[popover]:not(:popover-open) {
+  display: none;
 }
 
 @media (max-width: 880px) {
@@ -2502,4 +2515,20 @@ dialog.sheet::backdrop {
   .hide-xs {
     display: none;
   }
+}
+
+.form-error {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 83, 80, 0.5);
+  background: rgba(239, 83, 80, 0.14);
+  color: var(--negative);
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.form-error[hidden] {
+  display: none;
 }

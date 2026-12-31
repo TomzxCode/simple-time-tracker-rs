@@ -3466,6 +3466,47 @@ async fn backup_restore_rejects_invalid_files_without_touching_data() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "input: {bad}");
     }
+    // The error names the first line that was found, so a wrong file or an
+    // encoding problem is easy to diagnose.
+    let (_, body) = raw(
+        &app,
+        Method::POST,
+        "/api/backup/restore",
+        Some("hello world\nmore"),
+        Some("text/plain"),
+    )
+    .await;
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("found \"hello world\""),
+        "{error}"
+    );
+    let (_, body) = raw(
+        &app,
+        Method::POST,
+        "/api/backup/restore",
+        Some("\u{0}a\u{feff}pp"),
+        Some("text/plain"),
+    )
+    .await;
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        error["error"].as_str().unwrap().contains("\\u{0000}"),
+        "{error}"
+    );
+    let (status, body) = raw(
+        &app,
+        Method::POST,
+        "/api/backup/restore",
+        Some(""),
+        Some("text/plain"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("empty"), "{body}");
     let state = get_json(&app, &format!("/api/state?tz=UTC&now={NOW}")).await;
     assert_eq!(state["record_types"].as_array().unwrap().len(), 1);
     assert_eq!(state["record_types"][0]["name"], "Keep");
@@ -3657,4 +3698,122 @@ async fn static_assets_revalidate_and_support_etags() {
         !sw.contains("stt-shell-v1"),
         "old cache version must not be referenced"
     );
+}
+
+#[tokio::test]
+async fn android_backup_accepts_bom_crlf_cr_and_leading_blank_lines() {
+    let text = [
+        "app simple time tracker".to_string(),
+        [
+            "recordType",
+            "1",
+            "Read",
+            "ic_book_24px",
+            "4",
+            "0",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "0",
+            "",
+        ]
+        .join("\t"),
+        [
+            "record",
+            "2",
+            "1",
+            "1767225600000",
+            "1767229200000",
+            "note",
+            "",
+        ]
+        .join("\t"),
+        [
+            "recordTypeGoal",
+            "3",
+            "1",
+            "1",
+            "0",
+            "600",
+            "0",
+            "1111111",
+            "0",
+            "0",
+        ]
+        .join("\t"),
+    ]
+    .join("\n")
+        + "\n";
+
+    let variants: [(&str, String); 6] = [
+        ("plain", text.clone()),
+        ("utf8 bom", format!("\u{feff}{text}")),
+        ("crlf", text.replace('\n', "\r\n")),
+        ("cr only", text.replace('\n', "\r")),
+        ("leading blank lines", format!("\n\n   \n{text}")),
+        (
+            "trailing spaces after header",
+            text.replacen(
+                "app simple time tracker\n",
+                "  app simple time tracker  \r\n",
+                1,
+            ),
+        ),
+    ];
+    for (name, variant) in variants {
+        let app = new_app();
+        let (status, report) = restore_text(&app, &variant, false).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {report}");
+        assert_eq!(report["record_types"], 1, "{name}");
+        assert_eq!(report["records"], 1, "{name}");
+        assert_eq!(report["goals"], 1, "{name}");
+        let day = get_json(
+            &app,
+            &format!("/api/records?date=2026-01-01&tz=UTC&now={NOW}"),
+        )
+        .await;
+        let records = day["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "{name}");
+        assert_eq!(records[0]["comment"], "note", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn android_backup_import_accepts_files_over_two_megabytes() {
+    // Axum's default request body limit is 2 MB; a long history can exceed it.
+    let mut text = String::from("app simple time tracker\n");
+    text.push_str(
+        &[
+            "recordType",
+            "1",
+            "Read",
+            "ic_book_24px",
+            "4",
+            "0",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "0",
+            "",
+        ]
+        .join("\t"),
+    );
+    text.push('\n');
+    let padding = "y".repeat(1000);
+    for _ in 0..2500 {
+        text.push_str("futureRow\t");
+        text.push_str(&padding);
+        text.push('\n');
+    }
+    assert!(text.len() > 2_400_000);
+
+    let app = new_app();
+    let (status, report) = restore_text(&app, &text, false).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["record_types"], 1);
+    assert_eq!(report["ignored_rows"], 2500);
 }

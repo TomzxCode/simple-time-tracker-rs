@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -1152,6 +1152,8 @@ pub fn api_router(state: AppState) -> Router {
                 .put(missing_api)
                 .delete(missing_api),
         )
+        // Backups and CSV imports can be several megabytes for long histories.
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
 

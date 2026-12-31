@@ -16,9 +16,27 @@ const RANGE_WORD = { day: 'Today', week: 'This week', month: 'This month', year:
 function readFileText(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
+    reader.onload = () => {
+      try {
+        const buffer = reader.result;
+        const bytes = new Uint8Array(buffer);
+        let text;
+        if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+          // UTF-16 little endian (for example a file re-saved by a text editor).
+          text = new TextDecoder('utf-16le').decode(buffer);
+        } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+          text = new TextDecoder('utf-16be').decode(buffer);
+        } else {
+          // UTF-8; a leading byte order mark is stripped by TextDecoder.
+          text = new TextDecoder('utf-8').decode(buffer);
+        }
+        resolve(text);
+      } catch (err) {
+        reject(err);
+      }
+    };
     reader.onerror = () => reject(reader.error || new Error('Could not read the file'));
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   });
 }
 
@@ -523,23 +541,32 @@ export async function renderSettings(root) {
             <input class="input" id="backup-file" type="file">
           </div>
           <div class="field-hint">Accepts .backup files saved by the Android app or by this app (.backup, .txt or .json). Any file can be picked; the contents are checked after selection. Older JSON backups also restore.</div>
-          <label class="check-row"><input type="checkbox" data-settings><span>Also restore settings from the backup</span></label>`,
+          <label class="check-row"><input type="checkbox" data-settings><span>Also restore settings from the backup</span></label>
+          <div class="form-error" data-error role="alert" hidden></div>`,
         footer: `
           <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
           <button type="button" class="btn btn-primary" data-restore>Restore</button>`,
         onMount({ dialog, close }) {
+          const errorBox = dialog.querySelector('[data-error]');
+          const fail = (message) => {
+            errorBox.textContent = message;
+            errorBox.hidden = false;
+            errorBox.scrollIntoView({ block: 'nearest' });
+          };
           dialog.querySelector('[data-cancel]').addEventListener('click', close);
           dialog.querySelector('[data-restore]').addEventListener('click', async () => {
+            errorBox.hidden = true;
+            errorBox.textContent = '';
             const file = dialog.querySelector('#backup-file').files?.[0];
             if (!file) {
-              toast('Choose a backup file', { type: 'error' });
+              fail('Choose a backup file.');
               return;
             }
             let text;
             try {
               text = await readFileText(file);
             } catch {
-              toast('Could not read the backup file', { type: 'error' });
+              fail('Could not read the backup file. Check that the file is accessible and try again.');
               return;
             }
             const withSettings = dialog.querySelector('[data-settings]').checked;
@@ -557,7 +584,7 @@ export async function renderSettings(root) {
               if (report.skipped_records) details.push(`${report.skipped_records} skipped`);
               toast(`Backup restored: ${details.join(', ')}`);
             } catch (err) {
-              showError(err);
+              fail(err?.message || 'Could not restore the backup.');
             }
           });
         },

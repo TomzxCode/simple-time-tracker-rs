@@ -125,6 +125,7 @@ Details worth knowing:
 - Android-only rows (shortcuts, activity filters, complex rules, reminders, favourite comments, colors and icons, activity suggestions) are skipped on import and not written on export. Their preferences are not transferred. Unknown rows and preferences from newer Android versions are skipped without failing the restore.
 - A file whose first line is not `app simple time tracker` is rejected and current data is kept. Once the header matches, a faulty file is restored row by row like the Android app does, skipping invalid rows and counting them in the restore report.
 - Save backup downloads `stt_<date>_<time>.backup`, the same file name, extension and binary content type the Android app uses, so Android's backup picker (which filters on `application/*`) offers it. The restore and CSV import file pickers in this app do not filter by extension or MIME type, so files received from other apps or browsers on Android Chrome can always be selected; the contents are validated after selection.
+- Restore tolerates common editor and transport variations: a UTF-8 byte order mark, LF, CRLF or CR line endings, leading blank lines, files re-saved as UTF-16, and backups larger than 2 MB. When the first line is not the header, the error names the line that was found (escaping non-ASCII and control characters), and restore errors appear inside the restore dialog as well as in toasts.
 - Backups saved earlier by this port in its JSON format still restore from the same dialog; `GET /api/backup?format=json` still writes that format.
 
 ## Architecture
@@ -175,7 +176,7 @@ Times are stored with second precision. The Android app truncates durations to m
 cargo test
 ```
 
-The suite has 22 unit tests and 39 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, Android backup export and import (including legacy rows and unknown rows), the legacy JSON backup, ICS export, data clearing and sample data.
+The suite has 22 unit tests and 41 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, Android backup export and import (including legacy rows, unknown rows, BOM and line-ending variants, and files over 2 MB), the legacy JSON backup, ICS export, data clearing and sample data.
 
 ## License
 

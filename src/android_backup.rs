@@ -857,19 +857,86 @@ fn int_field(parts: &[&str], index: usize) -> Option<i64> {
     field(parts, index).trim().parse::<i64>().ok()
 }
 
-fn parse_backup(text: &str) -> AppResult<ParsedBackup> {
+/// Short, readable preview of a line for error messages. Non-ASCII and control
+/// characters are escaped so encoding problems are visible.
+fn line_preview(value: &str) -> String {
+    let mut out = String::new();
+    for (index, c) in value.chars().enumerate() {
+        if index >= 40 {
+            out.push('…');
+            break;
+        }
+        if c.is_ascii_graphic() || c == ' ' {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        }
+    }
+    out
+}
+
+/// Splits backup text into lines. Accepts LF, CRLF and lone CR line endings and
+/// an optional UTF-8 byte order mark, like a BufferedReader on Android does.
+fn backup_lines(text: &str) -> Vec<&str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or("").trim_end_matches('\r');
-    if first != BACKUP_IDENTIFICATION {
-        return Err(AppError::bad(
-            "not a Simple Time Tracker backup file: first line must be \"app simple time tracker\"",
-        ));
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                lines.push(&text[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'\n' => {
+                lines.push(&text[start..i]);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+fn parse_backup(text: &str) -> AppResult<ParsedBackup> {
+    let lines = backup_lines(text);
+    let mut iter = lines.iter().enumerate();
+    // Skip leading blank lines that some editors add before the first row.
+    let first = loop {
+        match iter.next() {
+            Some((_, line)) if line.trim().is_empty() => continue,
+            Some((_, line)) => break *line,
+            None => break "",
+        }
+    };
+    let header = first.trim();
+    if header != BACKUP_IDENTIFICATION {
+        let message = if header.is_empty() {
+            format!(
+                "not a Simple Time Tracker backup file: the file is empty or starts with blank lines instead of \"{BACKUP_IDENTIFICATION}\""
+            )
+        } else {
+            format!(
+                "not a Simple Time Tracker backup file: expected the first line \"{BACKUP_IDENTIFICATION}\", found \"{}\"",
+                line_preview(header)
+            )
+        };
+        return Err(AppError::bad(message));
     }
     let mut parsed = ParsedBackup::default();
 
-    for line in lines {
-        if line.is_empty() {
+    for line in iter.map(|(_, line)| *line) {
+        if line.trim().is_empty() {
             continue;
         }
         let parts: Vec<&str> = line.split('\t').collect();
@@ -1406,7 +1473,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_prefs() {
-        let mut settings = Settings {
+        let settings = Settings {
             dark_mode: "light".into(),
             use_24h: false,
             show_seconds: true,
