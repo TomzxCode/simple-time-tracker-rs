@@ -225,7 +225,7 @@ export async function renderTimers(root) {
         ? `<div class="hint-line" style="padding-top:2px">${allTypes.length - types.length} hidden ${allTypes.length - types.length === 1 ? 'activity is' : 'activities are'} not shown on the main screen</div>`
         : '';
       bodyHtml = `
-        <div class="type-grid" data-grid>
+        <div class="type-grid ${settings.cards_per_row <= 3 ? 'cards-row' : ''}" data-grid>
           ${cards}
           ${special.join('')}
         </div>

@@ -103,7 +103,7 @@ export async function renderSettings(root) {
             ${toggle('show_seconds', 'timer', 'Show seconds', 'Display durations and times with seconds')}
             ${row({ icon: 'hourglass_empty', title: 'Duration format', sub: durationLabel, action: 'duration_format' })}
             ${row({ icon: 'calendar_month', title: 'First day of week', sub: weekdays[(s.first_day_of_week || 1) - 1], action: 'first_day_of_week' })}
-            ${row({ icon: 'grid_view', title: 'Cards per row', sub: `${s.cards_per_row} cards`, action: 'cards_per_row' })}
+            ${row({ icon: 'grid_view', title: 'Cards per row', sub: `${s.cards_per_row} ${s.cards_per_row === 1 ? 'card' : 'cards'}`, action: 'cards_per_row' })}
             ${row({ icon: 'sort', title: 'Sort activities', sub: { manual: 'Manually', name: 'By name', color: 'By color' }[s.type_order] || 'Manually', action: 'type_order' })}
             ${row({ icon: 'today', title: 'Shift start of the day', sub: shiftLabel, action: 'start_of_day_shift' })}
           </div>
@@ -153,9 +153,9 @@ export async function renderSettings(root) {
         <div class="settings-group">
           <div class="settings-group-title">Data</div>
           <div class="settings-card">
-            ${row({ icon: 'save', title: 'Save backup', sub: 'Activities, tags, goals, records and settings as JSON', action: 'backup_save' })}
+            ${row({ icon: 'save', title: 'Save backup', sub: 'Compatible with the Android app: settings, activities, tags, goals and records', action: 'backup_save' })}
             ${row({ icon: 'upload_file', title: 'Save backup without records', sub: 'Share your setup only', action: 'backup_save_light' })}
-            ${row({ icon: 'restore', title: 'Restore backup', sub: 'Current data will be lost', action: 'backup_restore' })}
+            ${row({ icon: 'restore', title: 'Restore backup', sub: 'Android app backups and backups from this port. Current data will be lost', action: 'backup_restore' })}
             ${row({ icon: 'download', title: 'Spreadsheet export', sub: 'Export records as a CSV file', action: 'csv_export' })}
             ${row({ icon: 'upload', title: 'Spreadsheet import', sub: 'Import records from a CSV file; current data is kept', action: 'csv_import' })}
             ${row({ icon: 'event', title: 'Calendar export (ICS)', sub: 'Export records as calendar events', action: 'ics_export' })}
@@ -238,7 +238,11 @@ export async function renderSettings(root) {
         const value = await choiceDialog({
           title: 'Cards per row',
           value: s.cards_per_row,
-          options: [3, 4, 5, 6, 7, 8].map((n) => ({ value: n, label: `${n} cards`, subtitle: n === 5 ? 'Default' : '' })),
+          options: [1, 2, 3, 4, 5, 6].map((n) => ({
+            value: n,
+            label: n === 1 ? '1 card' : `${n} cards`,
+            subtitle: n === 5 ? 'Default' : n <= 3 ? 'Wide cards' : '',
+          })),
         });
         if (value) await patch({ cards_per_row: value });
       },
@@ -494,9 +498,10 @@ export async function renderSettings(root) {
 
     const downloadBackup = async (includeRecords) => {
       try {
+        // Default format is the Android app's text backup format.
         const text = await apiText('/api/backup', { query: { records: includeRecords ? 'true' : 'false' } });
-        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-        downloadText(`simple-time-tracker-backup-${stamp}.json`, text, 'application/json');
+        const stamp = new Date().toISOString().slice(0, 10);
+        downloadText(`simple-time-tracker-backup-${stamp}.txt`, text, 'text/plain');
         toast('Backup saved');
       } catch (err) {
         showError(err);
@@ -511,8 +516,9 @@ export async function renderSettings(root) {
           <p class="dialog-text">Restoring a backup replaces all current activities, tags, goals and records. <strong>Current data will be lost.</strong></p>
           <div class="field">
             <label class="field-label" for="backup-file">Backup file</label>
-            <input class="input" id="backup-file" type="file" accept="application/json,.json">
+            <input class="input" id="backup-file" type="file" accept=".txt,.json,text/plain,application/json">
           </div>
+          <div class="field-hint">Accepts backups saved by the Android app and backups saved by this app, in the same text format. Older JSON backups from this app also work.</div>
           <label class="check-row"><input type="checkbox" data-settings><span>Also restore settings from the backup</span></label>`,
         footer: `
           <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
@@ -525,23 +531,27 @@ export async function renderSettings(root) {
               toast('Choose a backup file', { type: 'error' });
               return;
             }
-            let backup;
+            let text;
             try {
-              backup = JSON.parse(await readFileText(file));
+              text = await readFileText(file);
             } catch {
-              toast('This file is not valid JSON', { type: 'error' });
+              toast('Could not read the backup file', { type: 'error' });
               return;
             }
             const withSettings = dialog.querySelector('[data-settings]').checked;
             try {
-              const report = await api('/api/backup/restore', {
+              const response = await apiText('/api/backup/restore', {
                 method: 'POST',
                 query: { settings: withSettings ? 'true' : 'false' },
-                body: backup,
+                body: text,
+                contentType: 'text/plain',
               });
+              const report = JSON.parse(response);
               close();
               await store.reload();
-              toast(`Backup restored: ${plural(report.record_types, 'activity', 'activities')}, ${plural(report.records, 'record')}${report.skipped_records ? `, ${report.skipped_records} skipped` : ''}`);
+              const details = [plural(report.record_types, 'activity', 'activities'), plural(report.records, 'record')];
+              if (report.skipped_records) details.push(`${report.skipped_records} skipped`);
+              toast(`Backup restored: ${details.join(', ')}`);
             } catch (err) {
               showError(err);
             }

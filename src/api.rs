@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::android_backup;
 use crate::db::{self, Db};
 use crate::error::{AppError, AppResult};
 use crate::goals;
@@ -759,10 +760,19 @@ async fn get_archive(State(state): State<AppState>) -> AppResult<Json<Value>> {
 struct BackupQuery {
     #[serde(default = "default_true")]
     records: bool,
+    /// `android` (default) writes the Android app's text backup format and can
+    /// be restored by the Android app. `json` writes the legacy JSON format of
+    /// this port.
+    #[serde(default = "default_backup_format")]
+    format: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_backup_format() -> String {
+    "android".to_string()
 }
 
 async fn get_backup(
@@ -771,17 +781,40 @@ async fn get_backup(
 ) -> AppResult<Response> {
     let now = state.now_ms();
     let conn = state.db.lock();
-    let backup = transfer::export_backup(&conn, query.records, now)?;
-    let body = serde_json::to_string_pretty(&backup)?;
+    if query.format == "json" {
+        let backup = transfer::export_backup(&conn, query.records, now)?;
+        let body = serde_json::to_string_pretty(&backup)?;
+        return Ok((
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/json; charset=utf-8".to_string(),
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"simple-time-tracker-backup-{now}.json\""),
+                ),
+            ],
+            body,
+        )
+            .into_response());
+    }
+    if query.format != "android" {
+        return Err(AppError::bad(format!(
+            "unknown backup format: {}",
+            query.format
+        )));
+    }
+    let body = android_backup::export_android_backup(&conn, query.records)?;
     Ok((
         [
             (
                 header::CONTENT_TYPE,
-                "application/json; charset=utf-8".to_string(),
+                "text/plain; charset=utf-8".to_string(),
             ),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"simple-time-tracker-backup-{now}.json\""),
+                format!("attachment; filename=\"simple-time-tracker-backup-{now}.txt\""),
             ),
         ],
         body,
@@ -795,17 +828,23 @@ struct RestoreQuery {
     settings: bool,
 }
 
+/// Restores a backup. The body is either the Android app's text backup format
+/// (first line `app simple time tracker`) or a legacy JSON backup from this port.
 async fn restore_backup(
     State(state): State<AppState>,
     Query(query): Query<RestoreQuery>,
-    Json(backup): Json<transfer::BackupFile>,
+    body: String,
 ) -> AppResult<Json<transfer::RestoreReport>> {
+    let trimmed = body.trim_start_matches('\u{feff}').trim_start();
     let conn = state.db.lock();
-    Ok(Json(transfer::restore_backup(
-        &conn,
-        &backup,
-        query.settings,
-    )?))
+    let report = if trimmed.starts_with('{') {
+        let backup: transfer::BackupFile = serde_json::from_str(trimmed)
+            .map_err(|err| AppError::bad(format!("invalid backup file: {err}")))?;
+        transfer::restore_backup(&conn, &backup, query.settings)?
+    } else {
+        android_backup::import_android_backup(&conn, &body, query.settings)?
+    };
+    Ok(Json(report))
 }
 
 #[derive(Deserialize)]

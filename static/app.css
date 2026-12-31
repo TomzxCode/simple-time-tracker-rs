@@ -971,6 +971,30 @@ input[type="color"].input {
   overflow-wrap: anywhere;
 }
 
+.type-grid.cards-row .type-card {
+  aspect-ratio: auto;
+  height: 64px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.type-grid.cards-row .type-card .ms {
+  font-size: 28px;
+}
+
+.type-grid.cards-row .type-card .icon-text {
+  font-size: 26px;
+}
+
+.type-grid.cards-row .type-card-name {
+  font-size: 15px;
+  text-align: left;
+  -webkit-line-clamp: 2;
+}
+
 .type-card.is-running {
   background: var(--running-card) !important;
   color: var(--running-text);

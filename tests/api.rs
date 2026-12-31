@@ -170,7 +170,7 @@ async fn settings_patch_merges_and_sanitizes() {
     assert_eq!(settings["pomodoro"]["break_secs"], 300);
     // Invalid values fall back to defaults and are clamped.
     assert_eq!(settings["dark_mode"], "system");
-    assert_eq!(settings["cards_per_row"], 10);
+    assert_eq!(settings["cards_per_row"], 6);
 
     let state = get_json(&app, &format!("/api/state?now={NOW}&tz=UTC")).await;
     assert_eq!(state["settings"]["pomodoro"]["focus_secs"], 600);
@@ -2167,14 +2167,14 @@ async fn backup_export_restore_and_settings_flag() {
     )
     .await;
 
-    let backup = get_json(&app, "/api/backup?records=true").await;
+    let backup = get_json(&app, "/api/backup?records=true&format=json").await;
     assert_eq!(backup["format"], "simple-time-tracker-rs");
     assert_eq!(backup["version"], 1);
     assert_eq!(backup["record_types"].as_array().unwrap().len(), 1);
     assert_eq!(backup["records"].as_array().unwrap().len(), 1);
     assert_eq!(backup["settings"]["use_24h"], false);
     // Without records.
-    let light = get_json(&app, "/api/backup?records=false").await;
+    let light = get_json(&app, "/api/backup?records=false&format=json").await;
     assert_eq!(light["records"].as_array().unwrap().len(), 0);
 
     // Restore on a fresh app without settings: data comes back, settings stay default.
@@ -2391,4 +2391,1118 @@ async fn static_shell_is_served() {
     assert!(body.to_lowercase().contains("<html"));
     let (status, _) = raw(&app, Method::GET, "/../Cargo.toml", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Android-compatible text backup format
+// ---------------------------------------------------------------------------
+
+fn backup_rows(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .map(|line| line.split('\t').map(|f| f.to_string()).collect())
+        .collect()
+}
+
+fn rows_of<'a>(rows: &'a [Vec<String>], kind: &str) -> Vec<&'a Vec<String>> {
+    rows.iter()
+        .filter(|row| row.first().map(String::as_str) == Some(kind))
+        .collect()
+}
+
+fn col<'a>(row: &'a [String], index: usize) -> &'a str {
+    row.get(index).map(String::as_str).unwrap_or("")
+}
+
+async fn restore_text(state: &AppState, text: &str, settings: bool) -> (StatusCode, Value) {
+    let uri = format!(
+        "/api/backup/restore?settings={}&tz=UTC&now={NOW}",
+        if settings { "true" } else { "false" }
+    );
+    let (status, body) = raw(state, Method::POST, &uri, Some(text), Some("text/plain")).await;
+    let value: Value = if body.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }))
+    };
+    (status, value)
+}
+
+#[tokio::test]
+async fn android_backup_export_format_and_round_trip() {
+    let app = new_app();
+    let read = create_type(
+        &app,
+        json!({"name": "Read", "icon": "book", "color": "#673AB7", "note": "Line A\nLine B"}),
+    )
+    .await;
+    let read_id = read["id"].as_i64().unwrap();
+    let custom = create_type(
+        &app,
+        json!({
+            "name": "Custom", "icon": "headphones", "color": "#123456",
+            "end_color": "#FF9800", "gradient_angle": 405, "hidden": true, "note": "gradient"
+        }),
+    )
+    .await;
+    let custom_id = custom["id"].as_i64().unwrap();
+    let instant = create_type(
+        &app,
+        json!({"name": "Instant", "icon": "📚", "color": "#4CAF50", "default_duration_secs": 600}),
+    )
+    .await;
+    let instant_id = instant["id"].as_i64().unwrap();
+    let old = create_type(&app, json!({"name": "Old", "color": "#607D8B"})).await;
+    let old_id = old["id"].as_i64().unwrap();
+
+    let (_, learning) = call(
+        &app,
+        Method::POST,
+        "/api/categories",
+        Some(json!({"name": "Learning", "color": "#673AB7", "note": "cat\nnote"})),
+    )
+    .await;
+    let learning_id = learning["id"].as_i64().unwrap();
+    let (_, custom_cat) = call(
+        &app,
+        Method::POST,
+        "/api/categories",
+        Some(json!({"name": "Custom Cat", "color": "#0F0F0F", "note": ""})),
+    )
+    .await;
+    let custom_cat_id = custom_cat["id"].as_i64().unwrap();
+
+    let (_, book) = call(
+        &app,
+        Method::POST,
+        "/api/tags",
+        Some(json!({
+            "name": "Book", "icon": "book", "color": "#673AB7",
+            "value_type": 1, "value_suffix": "pages", "record_type_ids": [read_id]
+        })),
+    )
+    .await;
+    let book_id = book["id"].as_i64().unwrap();
+    let (_, mood) = call(
+        &app,
+        Method::POST,
+        "/api/tags",
+        Some(json!({"name": "Mood", "icon": "mood", "color": "#9C27B0", "value_type": 1, "value_suffix": "/10"})),
+    )
+    .await;
+    let mood_id = mood["id"].as_i64().unwrap();
+    let (_, old_tag) = call(
+        &app,
+        Method::POST,
+        "/api/tags",
+        Some(json!({"name": "Old Tag", "color": "#607D8B"})),
+    )
+    .await;
+    let old_tag_id = old_tag["id"].as_i64().unwrap();
+    call(
+        &app,
+        Method::POST,
+        &format!("/api/tags/{old_tag_id}/archive"),
+        None,
+    )
+    .await;
+
+    // Assign the category and default tag to Read.
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/record-types/{read_id}"),
+        Some(json!({
+            "name": "Read", "icon": "book", "color": "#673AB7", "note": "Line A\nLine B",
+            "category_ids": [learning_id], "tag_ids": [book_id], "default_tag_ids": [book_id]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Manual order: custom first, then read, instant, and the archived one last.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/record-types/reorder",
+        Some(json!({"ids": [custom_id, read_id, instant_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/record-types/{old_id}/archive?now={NOW}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, goal_read) = call(
+        &app,
+        Method::POST,
+        "/api/goals",
+        Some(json!({
+            "owner_type": 0, "owner_id": read_id, "range": 1, "goal_type": 0, "subtype": 0,
+            "value": 1800, "days_of_week": "1111100"
+        })),
+    )
+    .await;
+    let (_, goal_cat) = call(&app, Method::POST, "/api/goals", Some(json!({
+        "owner_type": 1, "owner_id": learning_id, "range": 2, "goal_type": 1, "subtype": 1, "value": 3
+    }))).await;
+    let (_, goal_tag) = call(
+        &app,
+        Method::POST,
+        "/api/goals",
+        Some(json!({
+            "owner_type": 2, "owner_id": mood_id, "range": 3, "goal_type": 0, "subtype": 0,
+            "value": 600, "days_of_week": "1000001"
+        })),
+    )
+    .await;
+
+    let (_, r1) = call(&app, Method::POST, "/api/records", Some(json!({
+        "type_id": read_id, "time_started": utc(2026, 3, 10, 9, 0, 0), "time_ended": utc(2026, 3, 10, 10, 0, 0),
+        "comment": "Line one\nLine two\twith tab",
+        "tags": [{"tag_id": book_id}, {"tag_id": mood_id, "value": 8}]
+    }))).await;
+    let (_, _r2) = call(&app, Method::POST, "/api/records", Some(json!({
+        "type_id": instant_id, "time_started": utc(2026, 3, 10, 10, 5, 0), "time_ended": utc(2026, 3, 10, 10, 15, 0)
+    }))).await;
+    let (_, r3) = call(&app, Method::POST, "/api/records", Some(json!({
+        "type_id": custom_id, "time_started": utc(2026, 3, 10, 11, 0, 0), "time_ended": utc(2026, 3, 10, 12, 30, 0),
+        "comment": "custom", "tags": [{"tag_id": mood_id, "value": 7.5}]
+    }))).await;
+    let r1_id = r1["id"].as_i64().unwrap();
+    let r3_id = r3["id"].as_i64().unwrap();
+
+    let (status, settings) = call(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(json!({
+            "dark_mode": "light", "use_24h": false, "show_seconds": true, "duration_format": "days",
+            "first_day_of_week": 7, "start_of_day_shift_mins": -90,
+            "show_repeat_button": false, "repeat_button_mode": "before_last",
+            "show_untracked_in_records": false, "show_untracked_in_statistics": true,
+            "ignore_short_untracked_secs": 120, "untracked_days_of_week": "1111100",
+            "untracked_range_enabled": true, "untracked_range_start_secs": 28800, "untracked_range_end_secs": 61200,
+            "allow_multitasking": false, "ignore_short_records_secs": 30,
+            "enable_pomodoro": false, "show_goals_tab": true, "cards_per_row": 3,
+            "type_order": "manual", "keep_statistics_range": true, "chart_filter_type": "tag",
+            "pomodoro": {
+                "focus_secs": 1200, "break_secs": 240, "long_break_secs": 600,
+                "periods_until_long_break": 3, "auto_start_type_ids": [custom_id, read_id]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+
+    let (status, text) = raw(
+        &app,
+        Method::GET,
+        &format!("/api/backup?records=true&tz=UTC&now={NOW}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = backup_rows(&text);
+    assert_eq!(rows[0], vec!["app simple time tracker".to_string()]);
+
+    // Activities: one row per activity, sorted by id.
+    let types = rows_of(&rows, "recordType");
+    assert_eq!(types.len(), 4);
+    let read_row = types
+        .iter()
+        .find(|r| col(r, 1) == read_id.to_string())
+        .unwrap();
+    assert_eq!(col(read_row, 2), "Read");
+    assert_eq!(col(read_row, 3), "ic_book_24px");
+    assert_eq!(
+        (
+            col(read_row, 4),
+            col(read_row, 5),
+            col(read_row, 6),
+            col(read_row, 7)
+        ),
+        ("4", "0", "", "")
+    );
+    assert_eq!(
+        (col(read_row, 8), col(read_row, 9), col(read_row, 10)),
+        ("", "", "")
+    );
+    assert_eq!(col(read_row, 11), "0");
+    assert_eq!(col(read_row, 12), "Line A\u{2424}Line B");
+    assert_eq!(
+        (col(read_row, 13), col(read_row, 14), col(read_row, 15)),
+        ("", "", "")
+    );
+    assert_eq!(read_row.len(), 16);
+
+    let custom_row = types
+        .iter()
+        .find(|r| col(r, 1) == custom_id.to_string())
+        .unwrap();
+    assert_eq!(col(custom_row, 2), "Custom");
+    // "headphones" has no Android drawable; it maps to the bundled headset icon.
+    assert_eq!(col(custom_row, 3), "ic_headset_24px");
+    assert_eq!(col(custom_row, 4), "0");
+    assert_eq!(col(custom_row, 5), "1");
+    let argb = (0xFF12_3456u32 as i32).to_string();
+    assert_eq!(col(custom_row, 7), argb);
+    assert_eq!(col(custom_row, 12), "gradient");
+    assert_eq!(
+        (
+            col(custom_row, 13),
+            col(custom_row, 14),
+            col(custom_row, 15)
+        ),
+        ("15", "", "45")
+    );
+
+    let instant_row = types
+        .iter()
+        .find(|r| col(r, 1) == instant_id.to_string())
+        .unwrap();
+    assert_eq!(col(instant_row, 3), "📚");
+    assert_eq!(col(instant_row, 4), "10");
+    assert_eq!(col(instant_row, 11), "600");
+
+    // Archived activities are written as hidden so the Android app keeps their records valid.
+    let old_row = types
+        .iter()
+        .find(|r| col(r, 1) == old_id.to_string())
+        .unwrap();
+    assert_eq!(col(old_row, 5), "1");
+
+    // Records.
+    let records = rows_of(&rows, "record");
+    assert_eq!(records.len(), 3);
+    let r1_row = records
+        .iter()
+        .find(|r| col(r, 1) == r1_id.to_string())
+        .unwrap();
+    assert_eq!(col(r1_row, 2), read_id.to_string());
+    assert_eq!(col(r1_row, 3), utc(2026, 3, 10, 9, 0, 0).to_string());
+    assert_eq!(col(r1_row, 4), utc(2026, 3, 10, 10, 0, 0).to_string());
+    // Tabs become spaces, newlines become the ␤ marker, and the legacy tag column stays empty.
+    assert_eq!(col(r1_row, 5), "Line one\u{2424}Line two with tab");
+    assert_eq!(col(r1_row, 6), "");
+    assert_eq!(r1_row.len(), 7);
+
+    // Categories.
+    let categories = rows_of(&rows, "category");
+    assert_eq!(categories.len(), 2);
+    let learning_row = categories
+        .iter()
+        .find(|r| col(r, 1) == learning_id.to_string())
+        .unwrap();
+    assert_eq!(
+        (
+            col(learning_row, 2),
+            col(learning_row, 3),
+            col(learning_row, 4),
+            col(learning_row, 5)
+        ),
+        ("Learning", "4", "", "cat\u{2424}note")
+    );
+    let custom_cat_row = categories
+        .iter()
+        .find(|r| col(r, 1) == custom_cat_id.to_string())
+        .unwrap();
+    assert_eq!(col(custom_cat_row, 3), "0");
+    assert_eq!(col(custom_cat_row, 4), (0xFF0F_0F0Fu32 as i32).to_string());
+
+    // Relations.
+    assert_eq!(rows_of(&rows, "typeCategory").len(), 1);
+    assert_eq!(
+        rows_of(&rows, "typeCategory")[0][1..],
+        [read_id.to_string(), learning_id.to_string()]
+    );
+    assert_eq!(rows_of(&rows, "typeToRecordTag").len(), 1);
+    assert_eq!(
+        rows_of(&rows, "typeToRecordTag")[0][1..],
+        [read_id.to_string(), book_id.to_string()]
+    );
+    assert_eq!(rows_of(&rows, "typeToDefaultTag").len(), 1);
+    assert_eq!(
+        rows_of(&rows, "typeToDefaultTag")[0][1..],
+        [read_id.to_string(), book_id.to_string()]
+    );
+
+    // Tags.
+    let tags = rows_of(&rows, "recordTag");
+    assert_eq!(tags.len(), 3);
+    let book_row = tags
+        .iter()
+        .find(|r| col(r, 1) == book_id.to_string())
+        .unwrap();
+    assert_eq!("", col(book_row, 2));
+    assert_eq!(col(book_row, 3), "Book");
+    assert_eq!(
+        (
+            col(book_row, 4),
+            col(book_row, 5),
+            col(book_row, 6),
+            col(book_row, 7)
+        ),
+        ("0", "4", "", "ic_book_24px")
+    );
+    assert_eq!(
+        (
+            col(book_row, 8),
+            col(book_row, 9),
+            col(book_row, 10),
+            col(book_row, 11)
+        ),
+        ("0", "", "1", "pages")
+    );
+    let old_tag_row = tags
+        .iter()
+        .find(|r| col(r, 1) == old_tag_id.to_string())
+        .unwrap();
+    assert_eq!(col(old_tag_row, 4), "1");
+
+    let record_tags = rows_of(&rows, "recordToRecordTag");
+    assert_eq!(record_tags.len(), 3);
+    let value_of = |record: i64, tag: i64| -> String {
+        record_tags
+            .iter()
+            .find(|r| col(r, 1) == record.to_string() && col(r, 2) == tag.to_string())
+            .map(|r| col(r, 3).to_string())
+            .unwrap()
+    };
+    assert_eq!(value_of(r1_id, book_id), "");
+    assert_eq!(value_of(r1_id, mood_id), "8");
+    assert_eq!(value_of(r3_id, mood_id), "7.5");
+
+    // Goals.
+    let goals = rows_of(&rows, "recordTypeGoal");
+    assert_eq!(goals.len(), 3);
+    let g1 = goals
+        .iter()
+        .find(|r| col(r, 1) == goal_read["id"].as_i64().unwrap().to_string())
+        .unwrap();
+    assert_eq!(
+        g1[2..].iter().map(String::as_str).collect::<Vec<_>>(),
+        vec![
+            read_id.to_string().as_str(),
+            "1",
+            "0",
+            "1800",
+            "0",
+            "0111110",
+            "0",
+            "0"
+        ]
+    );
+    let g2 = goals
+        .iter()
+        .find(|r| col(r, 1) == goal_cat["id"].as_i64().unwrap().to_string())
+        .unwrap();
+    assert_eq!(
+        g2[2..].iter().map(String::as_str).collect::<Vec<_>>(),
+        vec![
+            "0",
+            "2",
+            "1",
+            "3",
+            learning_id.to_string().as_str(),
+            "1111111",
+            "1",
+            "0"
+        ]
+    );
+    let g3 = goals
+        .iter()
+        .find(|r| col(r, 1) == goal_tag["id"].as_i64().unwrap().to_string())
+        .unwrap();
+    assert_eq!(
+        g3[2..].iter().map(String::as_str).collect::<Vec<_>>(),
+        vec![
+            "0",
+            "3",
+            "0",
+            "600",
+            "0",
+            "1100000",
+            "0",
+            mood_id.to_string().as_str()
+        ]
+    );
+
+    // Prefs.
+    let prefs: std::collections::HashMap<String, String> = rows_of(&rows, "prefs")
+        .iter()
+        .map(|r| (col(r, 1).to_string(), col(r, 2).to_string()))
+        .collect();
+    assert_eq!(prefs.get("darkMode2").unwrap(), "2");
+    assert_eq!(prefs.get("useMilitaryTimeFormat").unwrap(), "0");
+    assert_eq!(prefs.get("showSeconds").unwrap(), "1");
+    assert_eq!(prefs.get("durationPresentationFormat").unwrap(), "3");
+    assert_eq!(prefs.get("firstDayOfWeek").unwrap(), "1");
+    assert_eq!(prefs.get("startOfDayShift").unwrap(), "-5400000");
+    assert_eq!(prefs.get("enableRepeatButton").unwrap(), "0");
+    assert_eq!(prefs.get("repeatButtonType").unwrap(), "1");
+    assert_eq!(prefs.get("showUntrackedInRecords").unwrap(), "0");
+    assert_eq!(prefs.get("ignoreShortUntrackedDuration").unwrap(), "120");
+    assert_eq!(prefs.get("untrackedDaysOfWeek").unwrap(), "0111110");
+    assert_eq!(prefs.get("untrackedRangeEnabled").unwrap(), "1");
+    assert_eq!(prefs.get("untrackedRangeStart").unwrap(), "28800000");
+    assert_eq!(prefs.get("untrackedRangeEnd").unwrap(), "61200000");
+    assert_eq!(prefs.get("allowMultitasking").unwrap(), "0");
+    assert_eq!(prefs.get("ignoreShortRecordsDuration").unwrap(), "30");
+    assert_eq!(prefs.get("enablePomodoroMode").unwrap(), "0");
+    assert_eq!(prefs.get("pomodoroFocusTime").unwrap(), "1200");
+    assert_eq!(prefs.get("pomodoroBreakTime").unwrap(), "240");
+    assert_eq!(prefs.get("pomodoroLongBreakTime").unwrap(), "600");
+    assert_eq!(prefs.get("pomodoroPeriodsUntilLongBreak").unwrap(), "3");
+    assert_eq!(
+        prefs.get("autostartPomodoroActivities").unwrap(),
+        &format!("{custom_id},{read_id}")
+    );
+    assert_eq!(prefs.get("showGoalsSeparately").unwrap(), "1");
+    assert_eq!(prefs.get("numberOfCards").unwrap(), "3");
+    assert_eq!(prefs.get("cardOrder").unwrap(), "2");
+    assert_eq!(prefs.get("keepStatisticsRange").unwrap(), "1");
+    assert_eq!(prefs.get("chartFilterType").unwrap(), "2");
+    assert_eq!(
+        prefs.get("cardOrderManual").unwrap(),
+        &format!("{custom_id}_0,{read_id}_1,{instant_id}_2,{old_id}_3")
+    );
+    assert_eq!(
+        prefs.get("categoryOrderManual").unwrap(),
+        &format!("{learning_id}_0,{custom_cat_id}_1")
+    );
+    assert_eq!(
+        prefs.get("tagOrderManual").unwrap(),
+        &format!("{book_id}_0,{mood_id}_1,{old_tag_id}_2")
+    );
+
+    // A backup without records leaves out record rows and record-tag rows only.
+    let (status, light) = raw(
+        &app,
+        Method::GET,
+        "/api/backup?records=false&tz=UTC",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let light_rows = backup_rows(&light);
+    assert_eq!(rows_of(&light_rows, "record").len(), 0);
+    assert_eq!(rows_of(&light_rows, "recordToRecordTag").len(), 0);
+    assert_eq!(rows_of(&light_rows, "recordType").len(), 4);
+    assert!(rows_of(&light_rows, "prefs").len() > 20);
+
+    // Round trip: import into a fresh app with settings.
+    let fresh = new_app();
+    let (status, report) = restore_text(&fresh, &text, true).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["source_format"], "android");
+    assert_eq!(report["record_types"], 4);
+    assert_eq!(report["categories"], 2);
+    assert_eq!(report["tags"], 3);
+    assert_eq!(report["goals"], 3);
+    assert_eq!(report["records"], 3);
+    assert_eq!(report["skipped_records"], 0);
+    assert_eq!(report["skipped_goals"], 0);
+    assert_eq!(report["ignored_rows"], 0);
+    assert_eq!(report["prefs_restored"], 28);
+
+    let before = get_json(&app, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    let after = get_json(&fresh, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    assert_eq!(after["settings"], before["settings"]);
+
+    let types = after["record_types"].as_array().unwrap();
+    let names: Vec<&str> = types.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    // Manual order from cardOrderManual is preserved.
+    assert_eq!(names, vec!["Custom", "Read", "Instant", "Old"]);
+    let get_type = |name: &str| types.iter().find(|t| t["name"] == name).unwrap().clone();
+    let t_custom = get_type("Custom");
+    assert_eq!(t_custom["id"], custom_id);
+    // The Android fallback icon comes back as its own Material name.
+    assert_eq!(t_custom["icon"], "headset");
+    assert_eq!(t_custom["color"], "#123456");
+    assert_eq!(t_custom["end_color"], "#FF9800");
+    assert_eq!(t_custom["gradient_angle"], 45);
+    assert_eq!(t_custom["hidden"], true);
+    assert_eq!(t_custom["note"], "gradient");
+    let t_read = get_type("Read");
+    assert_eq!(t_read["icon"], "book");
+    assert_eq!(t_read["color"], "#673AB7");
+    assert_eq!(t_read["note"], "Line A\nLine B");
+    assert_eq!(t_read["category_ids"], json!([learning_id]));
+    assert_eq!(t_read["default_tag_ids"], json!([book_id]));
+    let t_instant = get_type("Instant");
+    assert_eq!(t_instant["icon"], "📚");
+    assert_eq!(t_instant["default_duration_secs"], 600);
+    let t_old = get_type("Old");
+    assert_eq!(t_old["hidden"], true);
+    assert_eq!(t_old["archived"], false);
+    assert_eq!(t_old["color"], "#607D8B");
+
+    let tags = after["tags"].as_array().unwrap();
+    let get_tag = |name: &str| tags.iter().find(|t| t["name"] == name).unwrap().clone();
+    let t_book = get_tag("Book");
+    assert_eq!(t_book["id"], book_id);
+    assert_eq!(t_book["icon"], "book");
+    assert_eq!(t_book["color"], "#673AB7");
+    assert_eq!(t_book["value_type"], 1);
+    assert_eq!(t_book["value_suffix"], "pages");
+    assert_eq!(t_book["record_type_ids"], json!([read_id]));
+    assert_eq!(get_tag("Old Tag")["archived"], true);
+    assert_eq!(get_tag("Mood")["record_type_ids"], json!([]));
+
+    let goals = after["goals"].as_array().unwrap();
+    assert_eq!(goals.len(), 3);
+    let get_goal = |id: &Value| goals.iter().find(|g| g["id"] == *id).unwrap().clone();
+    let g1_after = get_goal(&goal_read["id"]);
+    assert_eq!(g1_after["owner_type"], 0);
+    assert_eq!(g1_after["owner_id"], read_id);
+    assert_eq!(g1_after["range"], 1);
+    assert_eq!(g1_after["goal_type"], 0);
+    assert_eq!(g1_after["subtype"], 0);
+    assert_eq!(g1_after["value"], 1800);
+    assert_eq!(g1_after["days_of_week"], "1111100");
+    let g2_after = get_goal(&goal_cat["id"]);
+    assert_eq!(
+        (
+            g2_after["owner_type"].as_i64(),
+            g2_after["owner_id"].as_i64()
+        ),
+        (Some(1), Some(learning_id))
+    );
+    assert_eq!(
+        (
+            g2_after["range"].as_i64(),
+            g2_after["goal_type"].as_i64(),
+            g2_after["subtype"].as_i64(),
+            g2_after["value"].as_i64()
+        ),
+        (Some(2), Some(1), Some(1), Some(3))
+    );
+    assert_eq!(g2_after["days_of_week"], "1111111");
+    let g3_after = get_goal(&goal_tag["id"]);
+    assert_eq!(
+        (
+            g3_after["owner_type"].as_i64(),
+            g3_after["owner_id"].as_i64()
+        ),
+        (Some(2), Some(mood_id))
+    );
+    assert_eq!(g3_after["days_of_week"], "1000001");
+
+    let day = get_json(
+        &fresh,
+        &format!("/api/records?date=2026-03-10&tz=UTC&now={NOW}"),
+    )
+    .await;
+    let records = day["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    let r1_after = records.iter().find(|r| r["id"] == r1_id).unwrap();
+    assert_eq!(r1_after["type_id"], read_id);
+    // The Android format has no escape for tabs: they become spaces on export.
+    assert_eq!(r1_after["comment"], "Line one\nLine two with tab");
+    assert_eq!(
+        r1_after["tags"],
+        json!([{"tag_id": book_id, "value": null}, {"tag_id": mood_id, "value": 8.0}])
+    );
+    let r3_after = records.iter().find(|r| r["id"] == r3_id).unwrap();
+    assert_eq!(r3_after["comment"], "custom");
+    assert_eq!(r3_after["tags"], json!([{"tag_id": mood_id, "value": 7.5}]));
+
+    // New rows after a restore get fresh ids above the restored maximum.
+    let created = add_record(
+        &fresh,
+        read_id,
+        utc(2026, 3, 10, 13, 0, 0),
+        utc(2026, 3, 10, 14, 0, 0),
+        "new",
+    )
+    .await;
+    assert!(created["id"].as_i64().unwrap() > r3_id);
+
+    // Restoring the records-free backup replaces data but leaves zero records.
+    let fresh2 = new_app();
+    let (status, report) = restore_text(&fresh2, &light, false).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["records"], 0);
+    assert_eq!(report["record_types"], 4);
+    let state2 = get_json(&fresh2, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    // settings=false keeps the port's defaults.
+    assert_eq!(state2["settings"]["dark_mode"], "system");
+    assert_eq!(state2["settings"]["cards_per_row"], 5);
+}
+
+#[tokio::test]
+async fn android_backup_imports_legacy_and_unknown_rows() {
+    let argb = (0xFF12_3456u32 as i32).to_string();
+    let lines = vec![
+        "app simple time tracker".to_string(),
+        // Old activity row: goal durations embedded in columns 6, 8, 9 and 10, no gradient columns.
+        [
+            "recordType",
+            "10",
+            "Read",
+            "ic_book_24px",
+            "4",
+            "0",
+            "600",
+            "",
+            "1800",
+            "7200",
+            "",
+            "0",
+            "line1\u{2424}line2",
+        ]
+        .join("\t"),
+        // New activity row: custom color, hidden, gradient with a palette end color and a negative angle.
+        [
+            "recordType",
+            "11",
+            "Nap",
+            "🛌",
+            "0",
+            "1",
+            "",
+            &argb,
+            "",
+            "",
+            "",
+            "300",
+            "note",
+            "15",
+            "",
+            "-90",
+        ]
+        .join("\t"),
+        ["category", "20", "Learning", "4", "", "cat note"].join("\t"),
+        ["typeCategory", "10", "20"].join("\t"),
+        // Legacy typed tag: type id in column 2, unknown icon that gets replaced by migration.
+        [
+            "recordTag",
+            "30",
+            "10",
+            "Book",
+            "0",
+            "0",
+            "",
+            "ic_broken_icon_24px",
+            "0",
+            "",
+            "1",
+            " pages",
+        ]
+        .join("\t"),
+        [
+            "recordTag",
+            "31",
+            "",
+            "Mood",
+            "0",
+            "3",
+            "",
+            "ic_mood_24px",
+            "0",
+            "",
+            "0",
+            "",
+        ]
+        .join("\t"),
+        ["typeToDefaultTag", "10", "30"].join("\t"),
+        // Old record row with a legacy tag id column.
+        [
+            "record",
+            "100",
+            "10",
+            "1700000000000",
+            "1700003600000",
+            "first\u{2424}line",
+            "30",
+        ]
+        .join("\t"),
+        [
+            "record",
+            "101",
+            "10",
+            "1700007200000",
+            "1700008100000",
+            "second",
+            "",
+        ]
+        .join("\t"),
+        ["recordToRecordTag", "101", "31", "7.5"].join("\t"),
+        [
+            "recordTypeGoal",
+            "40",
+            "0",
+            "2",
+            "1",
+            "5",
+            "20",
+            "0111110",
+            "1",
+            "0",
+        ]
+        .join("\t"),
+        [
+            "recordTypeGoal",
+            "41",
+            "0",
+            "1",
+            "0",
+            "900",
+            "0",
+            "1111111",
+            "0",
+            "31",
+        ]
+        .join("\t"),
+        // Invalid goal (zero target) and record (unknown activity).
+        [
+            "recordTypeGoal",
+            "42",
+            "10",
+            "1",
+            "0",
+            "0",
+            "0",
+            "1111111",
+            "0",
+            "0",
+        ]
+        .join("\t"),
+        [
+            "record",
+            "102",
+            "999",
+            "1700000000000",
+            "1700001000000",
+            "",
+            "",
+        ]
+        .join("\t"),
+        // Android-only rows that must be skipped.
+        ["recordShortcut", "1", "10", "", "0", "0"].join("\t"),
+        ["activityFilter", "1", "10,11", "0", "Filter", "0", "", "0"].join("\t"),
+        ["favouriteComment", "1", "hello"].join("\t"),
+        [
+            "scheduledReminder",
+            "1",
+            "1",
+            "Text",
+            "0",
+            "0",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "0",
+            "",
+            "0",
+        ]
+        .join("\t"),
+        // Prefs.
+        ["prefs", "darkMode2", "2"].join("\t"),
+        ["prefs", "useMilitaryTimeFormat", "0"].join("\t"),
+        ["prefs", "showSeconds", "1"].join("\t"),
+        ["prefs", "durationPresentationFormat", "3"].join("\t"),
+        ["prefs", "firstDayOfWeek", "1"].join("\t"),
+        ["prefs", "startOfDayShift", "5400000"].join("\t"),
+        ["prefs", "enableRepeatButton", "1"].join("\t"),
+        ["prefs", "repeatButtonType", "1"].join("\t"),
+        ["prefs", "showUntrackedInRecords", "0"].join("\t"),
+        ["prefs", "showUntrackedInStatistics", "1"].join("\t"),
+        ["prefs", "ignoreShortUntrackedDuration", "90"].join("\t"),
+        ["prefs", "untrackedDaysOfWeek", "0111110"].join("\t"),
+        ["prefs", "untrackedRangeEnabled", "1"].join("\t"),
+        ["prefs", "untrackedRangeStart", "28800000"].join("\t"),
+        ["prefs", "untrackedRangeEnd", "61200000"].join("\t"),
+        ["prefs", "allowMultitasking", "0"].join("\t"),
+        ["prefs", "ignoreShortRecordsDuration", "15"].join("\t"),
+        ["prefs", "enablePomodoroMode", "0"].join("\t"),
+        ["prefs", "pomodoroFocusTime", "1500"].join("\t"),
+        ["prefs", "pomodoroBreakTime", "300"].join("\t"),
+        ["prefs", "pomodoroLongBreakTime", "900"].join("\t"),
+        ["prefs", "pomodoroPeriodsUntilLongBreak", "4"].join("\t"),
+        ["prefs", "autostartPomodoroActivities", "10,11"].join("\t"),
+        ["prefs", "showGoalsSeparately", "1"].join("\t"),
+        ["prefs", "numberOfCards", "3"].join("\t"),
+        ["prefs", "cardOrder", "2"].join("\t"),
+        ["prefs", "keepStatisticsRange", "1"].join("\t"),
+        ["prefs", "chartFilterType", "1"].join("\t"),
+        ["prefs", "cardOrderManual", "11_0,10_1"].join("\t"),
+        ["prefs", "categoryOrderManual", "20_0"].join("\t"),
+        ["prefs", "tagOrderManual", "31_0,30_1"].join("\t"),
+        // Prefs this port does not know are ignored.
+        ["prefs", "recordTypesFilteredOnList", "1,2"].join("\t"),
+        ["prefs", "someFuturePref", "x"].join("\t"),
+        // An unknown row type from a newer Android version is skipped.
+        ["someNewRow", "1", "2"].join("\t"),
+    ];
+    let text = format!("{}\n", lines.join("\n"));
+
+    let app = new_app();
+    let (status, report) = restore_text(&app, &text, true).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["source_format"], "android");
+    assert_eq!(report["record_types"], 2);
+    assert_eq!(report["categories"], 1);
+    assert_eq!(report["tags"], 2);
+    // Two explicit goals, plus three migrated from activity 10's old goal columns.
+    assert_eq!(report["goals"], 5);
+    assert_eq!(report["skipped_goals"], 1);
+    assert_eq!(report["records"], 2);
+    assert_eq!(report["skipped_records"], 1);
+    // recordShortcut, activityFilter, favouriteComment, scheduledReminder, someNewRow.
+    assert_eq!(report["ignored_rows"], 5);
+    assert_eq!(report["prefs_restored"], 28);
+
+    let state = get_json(&app, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    let settings = &state["settings"];
+    assert_eq!(settings["dark_mode"], "light");
+    assert_eq!(settings["use_24h"], false);
+    assert_eq!(settings["show_seconds"], true);
+    assert_eq!(settings["duration_format"], "days");
+    assert_eq!(settings["first_day_of_week"], 7);
+    assert_eq!(settings["start_of_day_shift_mins"], 90);
+    assert_eq!(settings["show_repeat_button"], true);
+    assert_eq!(settings["repeat_button_mode"], "before_last");
+    assert_eq!(settings["show_untracked_in_records"], false);
+    assert_eq!(settings["show_untracked_in_statistics"], true);
+    assert_eq!(settings["ignore_short_untracked_secs"], 90);
+    assert_eq!(settings["untracked_days_of_week"], "1111100");
+    assert_eq!(settings["untracked_range_enabled"], true);
+    assert_eq!(settings["untracked_range_start_secs"], 28800);
+    assert_eq!(settings["untracked_range_end_secs"], 61200);
+    assert_eq!(settings["allow_multitasking"], false);
+    assert_eq!(settings["ignore_short_records_secs"], 15);
+    assert_eq!(settings["enable_pomodoro"], false);
+    assert_eq!(settings["show_goals_tab"], true);
+    assert_eq!(settings["cards_per_row"], 3);
+    assert_eq!(settings["type_order"], "manual");
+    assert_eq!(settings["keep_statistics_range"], true);
+    assert_eq!(settings["chart_filter_type"], "category");
+    assert_eq!(settings["pomodoro"]["focus_secs"], 1500);
+    assert_eq!(settings["pomodoro"]["auto_start_type_ids"], json!([10, 11]));
+
+    let types = state["record_types"].as_array().unwrap();
+    // Manual order pref put activity 11 before activity 10.
+    assert_eq!(
+        types
+            .iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![11, 10]
+    );
+    let read = types.iter().find(|t| t["id"] == 10).unwrap();
+    assert_eq!(read["icon"], "book");
+    assert_eq!(read["color"], "#673AB7");
+    assert_eq!(read["hidden"], false);
+    assert_eq!(read["archived"], false);
+    assert_eq!(read["note"], "line1\nline2");
+    assert_eq!(read["category_ids"], json!([20]));
+    assert_eq!(read["default_tag_ids"], json!([30]));
+    let nap = types.iter().find(|t| t["id"] == 11).unwrap();
+    assert_eq!(nap["icon"], "🛌");
+    assert_eq!(nap["color"], "#123456");
+    assert_eq!(nap["hidden"], true);
+    assert_eq!(nap["default_duration_secs"], 300);
+    assert_eq!(nap["note"], "note");
+    assert_eq!(nap["end_color"], "#FF9800");
+    assert_eq!(nap["gradient_angle"], 270);
+    assert_eq!(nap["sort_order"], 0);
+
+    let tags = state["tags"].as_array().unwrap();
+    assert_eq!(
+        tags.iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![31, 30]
+    );
+    let book = tags.iter().find(|t| t["id"] == 30).unwrap();
+    // Migrated from legacy type relation: the tag takes activity 10's icon and color.
+    assert_eq!(book["icon"], "book");
+    assert_eq!(book["color"], "#673AB7");
+    assert_eq!(book["icon_color_source"], 10);
+    assert_eq!(book["value_type"], 1);
+    assert_eq!(book["value_suffix"], " pages");
+    assert_eq!(book["record_type_ids"], json!([10]));
+    let mood = tags.iter().find(|t| t["id"] == 31).unwrap();
+    assert_eq!(mood["icon"], "mood");
+    assert_eq!(mood["color"], "#9C27B0");
+    assert_eq!(mood["record_type_ids"], json!([]));
+
+    let goals = state["goals"].as_array().unwrap();
+    assert_eq!(goals.len(), 5);
+    let goal = |id: Option<i64>| -> Vec<&Value> {
+        goals
+            .iter()
+            .filter(|g| match id {
+                Some(id) => g["id"] == id,
+                None => g["id"] != 40 && g["id"] != 41,
+            })
+            .collect()
+    };
+    let g40 = goal(Some(40))[0];
+    assert_eq!(
+        (g40["owner_type"].as_i64(), g40["owner_id"].as_i64()),
+        (Some(1), Some(20))
+    );
+    assert_eq!(
+        (
+            g40["range"].as_i64(),
+            g40["goal_type"].as_i64(),
+            g40["subtype"].as_i64(),
+            g40["value"].as_i64()
+        ),
+        (Some(2), Some(1), Some(1), Some(5))
+    );
+    assert_eq!(g40["days_of_week"], "1111100");
+    let g41 = goal(Some(41))[0];
+    assert_eq!(
+        (g41["owner_type"].as_i64(), g41["owner_id"].as_i64()),
+        (Some(2), Some(31))
+    );
+    assert_eq!(
+        (
+            g41["range"].as_i64(),
+            g41["goal_type"].as_i64(),
+            g41["subtype"].as_i64(),
+            g41["value"].as_i64()
+        ),
+        (Some(1), Some(0), Some(0), Some(900))
+    );
+    let migrated: Vec<(i64, i64)> = goal(None)
+        .iter()
+        .map(|g| (g["range"].as_i64().unwrap(), g["value"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(migrated, vec![(0, 600), (1, 1800), (2, 7200)]);
+    for g in goal(None) {
+        assert_eq!(g["owner_type"], 0);
+        assert_eq!(g["owner_id"], 10);
+        assert_eq!(g["goal_type"], 0);
+        assert_eq!(g["subtype"], 0);
+        assert_eq!(g["days_of_week"], "1111111");
+    }
+
+    // The restored start-of-day shift is 90 minutes, so the logical day 2023-11-14
+    // runs from 01:30 UTC on Nov 14 to 01:30 UTC on Nov 15 and holds both records.
+    let day = get_json(
+        &app,
+        &format!("/api/records?date=2023-11-14&tz=UTC&now={NOW}"),
+    )
+    .await;
+    let records = day["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "{day}");
+    let first = records.iter().find(|r| r["id"] == 100).unwrap();
+    assert_eq!(first["comment"], "first\nline");
+    // Legacy tag column became a record tag without a numeric value.
+    assert_eq!(first["tags"], json!([{"tag_id": 30, "value": null}]));
+    let second = records.iter().find(|r| r["id"] == 101).unwrap();
+    assert_eq!(second["comment"], "second");
+    assert_eq!(second["tags"], json!([{"tag_id": 31, "value": 7.5}]));
+    let next_day = get_json(
+        &app,
+        &format!("/api/records?date=2023-11-15&tz=UTC&now={NOW}"),
+    )
+    .await;
+    assert_eq!(next_day["records"].as_array().unwrap().len(), 0);
+
+    // Restoring the same file without settings keeps this port's defaults.
+    let other = new_app();
+    let (status, _) = restore_text(&other, &text, false).await;
+    assert_eq!(status, StatusCode::OK);
+    let other_state = get_json(&other, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    assert_eq!(other_state["settings"]["dark_mode"], "system");
+    assert_eq!(other_state["settings"]["first_day_of_week"], 1);
+    assert_eq!(other_state["settings"]["enable_pomodoro"], true);
+    assert_eq!(other_state["record_types"].as_array().unwrap().len(), 2);
+    // Without the shift pref, the logical day starts at midnight and the second
+    // record (starting 00:13 UTC on Nov 15) falls on the next day.
+    let other_day = get_json(
+        &other,
+        &format!("/api/records?date=2023-11-14&tz=UTC&now={NOW}"),
+    )
+    .await;
+    let other_records = other_day["records"].as_array().unwrap();
+    assert_eq!(other_records.len(), 1);
+    assert_eq!(other_records[0]["id"], 100);
+}
+
+#[tokio::test]
+async fn backup_restore_rejects_invalid_files_without_touching_data() {
+    let app = new_app();
+    let keep = create_type(&app, json!({"name": "Keep", "color": "#123456"})).await;
+    add_record(
+        &app,
+        keep["id"].as_i64().unwrap(),
+        utc(2026, 3, 10, 9, 0, 0),
+        utc(2026, 3, 10, 10, 0, 0),
+        "stay",
+    )
+    .await;
+
+    for bad in [
+        "hello world",
+        "app simple time tracker!", // identification must match exactly
+        "{ not json",
+        r#"{"format":"other","version":1}"#,
+        r#"{"format":"simple-time-tracker-rs","version":99}"#,
+    ] {
+        let (status, _) = raw(
+            &app,
+            Method::POST,
+            "/api/backup/restore",
+            Some(bad),
+            Some("text/plain"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "input: {bad}");
+    }
+    let state = get_json(&app, &format!("/api/state?tz=UTC&now={NOW}")).await;
+    assert_eq!(state["record_types"].as_array().unwrap().len(), 1);
+    assert_eq!(state["record_types"][0]["name"], "Keep");
+    let day = get_json(
+        &app,
+        &format!("/api/records?date=2026-03-10&tz=UTC&now={NOW}"),
+    )
+    .await;
+    assert_eq!(day["records"].as_array().unwrap().len(), 1);
+
+    // A JSON body that is the legacy JSON backup format still restores.
+    let (status, json_text) = raw(
+        &app,
+        Method::GET,
+        "/api/backup?records=true&format=json",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json_text.trim_start().starts_with('{'));
+    let fresh = new_app();
+    let (status, body) = raw(
+        &fresh,
+        Method::POST,
+        "/api/backup/restore?settings=false",
+        Some(&json_text),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["source_format"], "json");
+    assert_eq!(report["record_types"], 1);
+    assert_eq!(report["records"], 1);
+
+    // Unknown backup formats are rejected.
+    let (status, _) = raw(&app, Method::GET, "/api/backup?format=xml", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

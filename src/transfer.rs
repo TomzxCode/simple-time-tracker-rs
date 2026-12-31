@@ -370,9 +370,15 @@ pub struct RestoreReport {
     pub records: i64,
     pub skipped_records: i64,
     pub skipped_goals: i64,
+    /// Number of settings applied from a backup (Android `prefs` rows).
+    pub prefs_restored: i64,
+    /// Rows for features or keys this port does not know about.
+    pub ignored_rows: i64,
+    /// `android` for the Android text format, `json` for the legacy JSON format.
+    pub source_format: String,
 }
 
-fn wipe_all(conn: &Connection) -> AppResult<()> {
+pub(crate) fn wipe_all(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         "DELETE FROM running_record_to_record_tags;
          DELETE FROM running_records;
@@ -408,7 +414,10 @@ pub fn restore_backup(
     let tx = conn.unchecked_transaction()?;
     wipe_all(&tx)?;
 
-    let mut report = RestoreReport::default();
+    let mut report = RestoreReport {
+        source_format: "json".to_string(),
+        ..RestoreReport::default()
+    };
 
     for category in &backup.categories {
         if category.id <= 0 || category.name.trim().is_empty() {
@@ -597,6 +606,7 @@ pub fn restore_backup(
     if restore_settings {
         if let Some(settings) = &backup.settings {
             db::save_settings(&tx, &settings.clone().sanitize())?;
+            report.prefs_restored = 1;
         }
     }
     db::set_meta_i64(&tx, db::META_POMODORO_STARTED, 0)?;

@@ -305,7 +305,7 @@ impl Settings {
             self.chart_filter_type = defaults.chart_filter_type;
         }
         self.start_of_day_shift_mins = self.start_of_day_shift_mins.clamp(-720, 720);
-        self.cards_per_row = self.cards_per_row.clamp(2, 10);
+        self.cards_per_row = self.cards_per_row.clamp(1, 6);
         self.ignore_short_untracked_secs = self.ignore_short_untracked_secs.max(0);
         self.ignore_short_records_secs = self.ignore_short_records_secs.max(0);
         if self.untracked_days_of_week.len() != 7

@@ -66,7 +66,7 @@ The app starts empty. The main screen offers three ways to get going: add an act
 - **Goals**: duration or count goals and limits for activities, categories and tags, for a daily, weekly, monthly, yearly or overall period, optionally limited to selected weekdays. Goals appear on the main screen, in statistics or on their own tab.
 - **Pomodoro**: focus, break and long break durations, periods until long break, pause and resume, restart the current cycle, previous/next cycle, stop, and automatic start/stop tied to selected activities.
 - **Settings**: theme (system, light, dark), 24-hour time, seconds, duration format (hours and minutes, proportional hours, minutes, days), first day of week, cards per row, activity sort order, start-of-day shift, multitasking, repeat button and mode, Pomodoro button and settings, ignore short records, untracked display options, goals tab, keeping the statistics range, and the statistics filter.
-- **Data**: JSON backup with or without records, restore with an option to restore settings, CSV export and import, ICS export, deleting all records or all data, sample data.
+- **Data**: backup and restore in the Android app's own backup file format, with or without records, with an option to restore settings; CSV export and import; ICS export; deleting all records or all data; sample data.
 - **Interface**: dark, light and system themes following the Android app's palette, a responsive layout with a sidebar on wide screens and a bottom navigation bar on narrow screens, PWA manifest and service worker.
 
 ## Not ported
@@ -77,8 +77,38 @@ The port keeps the tracking, records, statistics, goals, Pomodoro and data featu
 - Complex rules, activity suggestions, retroactive tracking mode and record shortcuts.
 - Activity filters on the main screen and favourite record filters.
 - Calendar view, favourite colors, icons and comments, and the per-type favourite comment list.
-- Android automation broadcast intents and the Android text backup format (CSV import and export use the Android app's columns; JSON backup is specific to this port).
+- Android automation broadcast intents.
 - Translations and the Persian calendar.
+
+## Backup compatibility
+
+Settings > Data > Save backup writes the same text backup format as the Android app, so a backup saved here restores in Simple Time Tracker on Android, and a backup saved on Android restores here.
+
+The file starts with the line `app simple time tracker`, followed by one tab-separated row per item:
+
+| Row | Fields |
+| --- | --- |
+| `recordType` | id, name, icon, color id, hidden, (old goal), color int, (old daily goal), (old weekly goal), (old monthly goal), default duration, note, gradient end color id, gradient end color int, gradient angle |
+| `record` | id, activity id, start ms, end ms, comment, (old tag id) |
+| `category` | id, name, color id, color int, note |
+| `typeCategory` | activity id, category id |
+| `recordTag` | id, (old activity id), name, archived, color id, color int, icon, icon color source, note, value type, value suffix |
+| `recordToRecordTag` | record id, tag id, numeric value |
+| `typeToRecordTag` | activity id, tag id |
+| `typeToDefaultTag` | activity id, tag id |
+| `recordTypeGoal` | id, activity id, range, type, value, category id, weekdays, subtype, tag id |
+| `prefs` | key, value |
+
+Names, notes and comments keep newlines as `␤` and replace tabs with spaces. Colors are a palette index (`0` to `18`, defined by `ANDROID_PALETTE` in `src/android_backup.rs`) or a signed 32-bit ARGB integer in decimal. Icons are `ic_<name>_24px` for Android drawables and raw text for emoji. Weekdays are seven characters starting with Sunday.
+
+Details worth knowing:
+
+- Import keeps ids, and new rows continue above the restored ids. Running timers and Pomodoro state are cleared. The Android app's migrations for old backups are included: a tag that used to belong to one activity takes that activity's icon and color, records with a single legacy tag id become tagged records, and goal times embedded in old activity rows become session, daily, weekly and monthly goals.
+- Export writes archived activities with the hidden flag so the Android app accepts their records. Custom colors become ARGB integers and palette colors stay palette indexes. Material icons use the Android drawable name, with substitutes for the few icons Android does not bundle (for example `headphones` becomes `ic_headset_24px` and `coffee` becomes `ic_local_cafe_24px`). Emoji and text icons are written as text.
+- Restoring with "Also restore settings" applies the Android `prefs` rows this port implements: theme, 24-hour time, seconds, duration format, first day of week, start-of-day shift, repeat button, untracked options, multitasking, short record and untracked thresholds, Pomodoro settings, goals tab, cards per row, activity order, statistics range and filter type, and manual sort orders. Missing keys fall back to defaults, like the Android app after a settings restore. Restoring without that checkbox keeps the current settings.
+- Android-only rows (shortcuts, activity filters, complex rules, reminders, favourite comments, colors and icons, activity suggestions) are skipped on import and not written on export. Their preferences are not transferred. Unknown rows and preferences from newer Android versions are skipped without failing the restore.
+- A file whose first line is not `app simple time tracker` is rejected and current data is kept. Once the header matches, a faulty file is restored row by row like the Android app does, skipping invalid rows and counting them in the restore report.
+- Backups saved earlier by this port in its JSON format still restore from the same dialog; `GET /api/backup?format=json` still writes that format.
 
 ## Architecture
 
@@ -93,7 +123,8 @@ src/
   pomodoro.rs    Pomodoro cycle state machine
   ranges.rs      Range resolution (day/week/month/year/all/last/custom)
   presets.rs     Default activities and sample data
-  transfer.rs    CSV, JSON backup, ICS, data clearing
+  transfer.rs    CSV, legacy JSON backup, ICS, data clearing
+  android_backup.rs  Android backup file format reader and writer
   timeutil.rs    Time zones, day boundaries, formatting helpers
   desktop.rs     Tauri window (behind the `desktop` feature)
 static/
@@ -113,7 +144,7 @@ The JSON API lives under `/api`:
 - `GET /api/statistics`, `GET /api/statistics/detail`, `GET /api/range`
 - `GET|POST /api/goals`, `PUT|DELETE /api/goals/{id}`
 - `GET /api/pomodoro`, `POST /api/pomodoro/{start|stop|pause|resume|next|prev|restart}`
-- `GET /api/archive`, `GET /api/backup`, `POST /api/backup/restore`
+- `GET /api/archive`, `GET /api/backup` (Android text format by default, `format=json` for the legacy JSON format), `POST /api/backup/restore` (accepts either format)
 - `GET /api/export/csv`, `POST /api/import/csv`, `GET /api/export/ics`
 - `POST /api/data/delete-records`, `POST /api/data/clear`, `POST /api/presets/default`, `POST /api/demo`
 
@@ -127,7 +158,7 @@ Times are stored with second precision. The Android app truncates durations to m
 cargo test
 ```
 
-The suite has 16 unit tests and 34 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, JSON backup and restore, ICS export, data clearing and sample data.
+The suite has 22 unit tests and 37 HTTP integration tests. Integration tests run the Axum router against an in-memory SQLite database with a fixed clock, covering timer start/stop, instant activities, multitasking, untracked gaps and their settings, statistics grouping and clipping, detail buckets and streaks, goals, Pomodoro actions and auto start/stop, archiving, CSV import and export, Android backup export and import (including legacy rows and unknown rows), the legacy JSON backup, ICS export, data clearing and sample data.
 
 ## License
 

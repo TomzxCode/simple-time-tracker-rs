@@ -1,3 +1,4 @@
+pub mod android_backup;
 pub mod api;
 pub mod db;
 pub mod error;
