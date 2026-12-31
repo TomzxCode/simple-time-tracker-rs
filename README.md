@@ -6,19 +6,35 @@ A local web and desktop time tracker that ports [Simple Time Tracker](https://gi
 
 ## Screenshots
 
-| Records | Statistics | Statistics detail |
-| --- | --- | --- |
-| ![Records](docs/screenshots/records-dark.png) | ![Statistics](docs/screenshots/statistics-dark.png) | ![Detail](docs/screenshots/statistics-detail-dark.png) |
-
-| Goals | Pomodoro | Settings |
-| --- | --- | --- |
-| ![Goals](docs/screenshots/goals-dark.png) | ![Pomodoro](docs/screenshots/pomodoro-dark.png) | ![Settings](docs/screenshots/settings-dark.png) |
-
-| Light theme | Mobile |
+| Records | Statistics |
 | --- | --- |
-| ![Timers in light theme](docs/screenshots/timers-light.png) | ![Mobile timers](docs/screenshots/mobile-timers.png) |
+| ![Records](docs/screenshots/records-dark.png) | ![Statistics](docs/screenshots/statistics-dark.png) |
 
-The native desktop window on its first run:
+| Statistics detail | Goals |
+| --- | --- |
+| ![Statistics detail](docs/screenshots/statistics-detail-dark.png) | ![Goals](docs/screenshots/goals-dark.png) |
+
+| Pomodoro | Activity editor |
+| --- | --- |
+| ![Pomodoro](docs/screenshots/pomodoro-dark.png) | ![Activity editor](docs/screenshots/activity-editor-dark.png) |
+
+| Running record editor | Statistics filter |
+| --- | --- |
+| ![Running record editor](docs/screenshots/record-editor-dark.png) | ![Statistics filter](docs/screenshots/statistics-filter-dark.png) |
+
+| Settings | Backup and data |
+| --- | --- |
+| ![Settings](docs/screenshots/settings-dark.png) | ![Backup and data settings](docs/screenshots/settings-data-dark.png) |
+
+| Light theme | Statistics in light theme |
+| --- | --- |
+| ![Timers in light theme](docs/screenshots/timers-light.png) | ![Statistics in light theme](docs/screenshots/statistics-light.png) |
+
+| Mobile timers | Mobile records | Mobile statistics | Mobile detail |
+| --- | --- | --- | --- |
+| ![Mobile timers](docs/screenshots/mobile-timers.png) | ![Mobile records](docs/screenshots/mobile-records.png) | ![Mobile statistics](docs/screenshots/mobile-statistics.png) | ![Mobile statistics detail](docs/screenshots/mobile-detail.png) |
+
+The same interface in the native Tauri desktop window:
 
 ![Desktop window](docs/screenshots/desktop-window.png)
 
