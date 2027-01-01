@@ -46,6 +46,8 @@ cargo run
 
 Open <http://localhost:3000>.
 
+Prebuilt binaries for Linux, macOS (arm64), and Windows, plus a Linux desktop build, are attached to [Releases](https://github.com/TomzxCode/simple-time-tracker-rs/releases).
+
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--host` | `HOST` | `127.0.0.1` | Address to listen on |
