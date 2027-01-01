@@ -46,7 +46,7 @@ cargo run
 
 Open <http://localhost:3000>.
 
-Prebuilt binaries for Linux, macOS (arm64), and Windows, for both the web server and the desktop window, are attached to [Releases](https://github.com/TomzxCode/simple-time-tracker-rs/releases).
+Prebuilt binaries for Linux, macOS (arm64), and Windows are attached to [Releases](https://github.com/TomzxCode/simple-time-tracker-rs/releases). Each one is a single binary built with the `desktop` feature: run it with no arguments to open the desktop window, or with `--web` to run it as a local web server. On Linux the binary needs WebKitGTK 4.1 and GTK 3 (`libwebkit2gtk-4.1-0` and `libgtk-3-0` on Debian and Ubuntu) for both modes.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
@@ -64,7 +64,9 @@ The UI is a PWA: when served from localhost or HTTPS, browsers can install it an
 cargo run --features desktop
 ```
 
-The desktop build embeds a Tauri 2 webview. It starts the local server on an ephemeral loopback port and loads that address in a native window. Pass `--web` to a desktop build to run it as a server-only web app. On Debian and Ubuntu, the desktop build needs:
+The `desktop` feature compiles the same application into one binary that embeds a Tauri 2 webview. With no arguments it opens the native window, which loads the local server on an ephemeral loopback port; with `--web` the same binary runs as a server-only web app. There is no separate web binary in the release assets.
+
+On Debian and Ubuntu, the binary needs `libwebkit2gtk-4.1-0` and `libgtk-3-0` at runtime, and building from source needs:
 
 ```bash
 sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf

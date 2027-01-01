@@ -35,19 +35,8 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build release binary
-        run: cargo build --release --locked
-
-      - name: Upload web binary
-        if: matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: simple-time-tracker-linux-x86_64
-          path: target/release/simple-time-tracker
-          if-no-files-found: error
-
-  desktop:
-    name: Desktop build (${{ matrix.os }})
+  build:
+    name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -72,10 +61,12 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
 
+      # The desktop feature produces the single app binary: it opens the desktop
+      # window by default and runs as a web server with --web.
       - name: Build desktop binary
         run: cargo build --release --locked --features desktop
 
-      - name: Package desktop binary
+      - name: Package binary
         shell: bash
         run: |
           mkdir -p dist
@@ -89,15 +80,15 @@ jobs:
             *) platform="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
           esac
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            cp target/release/simple-time-tracker.exe "dist/simple-time-tracker-desktop-${platform}.exe"
+            cp target/release/simple-time-tracker.exe "dist/simple-time-tracker-${platform}.exe"
           else
-            cp target/release/simple-time-tracker "dist/simple-time-tracker-desktop-${platform}"
-            chmod +x "dist/simple-time-tracker-desktop-${platform}"
+            cp target/release/simple-time-tracker "dist/simple-time-tracker-${platform}"
+            chmod +x "dist/simple-time-tracker-${platform}"
           fi
 
-      - name: Upload desktop binary
+      - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: simple-time-tracker-desktop-${{ matrix.os }}
+          name: simple-time-tracker-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error

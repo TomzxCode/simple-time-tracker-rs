@@ -36,63 +36,7 @@ jobs:
           fi
 
   build:
-    name: Build web (${{ matrix.os }})
-    needs: create-release
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: release-web
-
-      - name: Test
-        run: cargo test --locked
-
-      - name: Build release binary
-        run: cargo build --release --locked
-
-      - name: Package binary
-        shell: bash
-        run: |
-          mkdir -p dist
-          case "${RUNNER_OS}-${RUNNER_ARCH}" in
-            Linux-X64) platform="linux-x86_64" ;;
-            Linux-ARM64) platform="linux-arm64" ;;
-            macOS-X64) platform="macos-x86_64" ;;
-            macOS-ARM64) platform="macos-arm64" ;;
-            Windows-X64) platform="windows-x86_64" ;;
-            Windows-ARM64) platform="windows-arm64" ;;
-            *) platform="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
-          esac
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            cp target/release/simple-time-tracker.exe "dist/simple-time-tracker-${RELEASE_TAG}-${platform}.exe"
-          else
-            cp target/release/simple-time-tracker "dist/simple-time-tracker-${RELEASE_TAG}-${platform}"
-            chmod +x "dist/simple-time-tracker-${RELEASE_TAG}-${platform}"
-          fi
-
-      - name: Upload release asset
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: gh release upload "$RELEASE_TAG" dist/* --clobber
-
-  desktop:
-    name: Build desktop (${{ matrix.os }})
+    name: Build (${{ matrix.os }})
     needs: create-release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -119,13 +63,16 @@ jobs:
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: release-desktop
 
-      - name: Build desktop binary
+      - name: Test
+        run: cargo test --locked
+
+      # One binary per platform: the desktop feature opens the native window by
+      # default and the same binary serves the web app with --web.
+      - name: Build release binary
         run: cargo build --release --locked --features desktop
 
-      - name: Package desktop binary
+      - name: Package binary
         shell: bash
         run: |
           mkdir -p dist
@@ -139,10 +86,10 @@ jobs:
             *) platform="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
           esac
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            cp target/release/simple-time-tracker.exe "dist/simple-time-tracker-desktop-${RELEASE_TAG}-${platform}.exe"
+            cp target/release/simple-time-tracker.exe "dist/simple-time-tracker-${RELEASE_TAG}-${platform}.exe"
           else
-            cp target/release/simple-time-tracker "dist/simple-time-tracker-desktop-${RELEASE_TAG}-${platform}"
-            chmod +x "dist/simple-time-tracker-desktop-${RELEASE_TAG}-${platform}"
+            cp target/release/simple-time-tracker "dist/simple-time-tracker-${RELEASE_TAG}-${platform}"
+            chmod +x "dist/simple-time-tracker-${RELEASE_TAG}-${platform}"
           fi
 
       - name: Upload release asset
